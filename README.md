@@ -55,19 +55,16 @@ ssh luca@lucaone.local 'bash -l -s' < check.sh
 
 ## 3. Install on `lucaone` with `uv`
 
-```bash
-# Over SSH (works for private repos):
-uv tool install git+ssh://git@github.com/lukfd/bluestreamer.git
-
-# Or HTTPS if public:
-uv tool install git+https://github.com/lukfd/bluestreamer.git
-```
-
-Update later with:
+From your local clone on `lucaone`:
 
 ```bash
-uv tool upgrade bluestreamer
+cd ~/git/bluestreamer
+uv tool install --editable .
 ```
+
+Using `--editable` means `git pull` updates the installed `bluestreamer` command automatically without reinstalling (omit `--editable` if you prefer a snapshot install, and update with `uv tool install --reinstall .`).
+
+Alternatively, skip global install and run directly from the repo with `uv run bluestreamer ...`.
 
 ## 4. Usage
 

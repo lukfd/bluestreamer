@@ -72,7 +72,7 @@ elif [[ -x "$HOME/.local/bin/bluestreamer" ]]; then
     hint "Add \$HOME/.local/bin to PATH or run via a login shell"
 else
     warn "bluestreamer not installed yet"
-    hint "uv tool install git+ssh://git@github.com/lukfd/bluestreamer.git"
+    hint "Run 'uv tool install --editable ~/git/bluestreamer'"
 fi
 
 if p="$(command -v bt-agent 2>/dev/null)"; then
