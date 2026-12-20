@@ -1,6 +1,8 @@
 # bluestreamer
 
-Python CLI (`>=3.14`, stdlib-only, managed with `uv`) to configure a Linux host (`lucaone`) as a Bluetooth A2DP Audio Sink for receiving vinyl turntable audio. See [findings.md](findings.md) for research notes.
+Python CLI (`>=3.14`, managed with `uv`) using **BlueZ D-Bus** (`dbus-fast`), **PipeWire/WirePlumber**, and **PyAV** (`av`) to receive Bluetooth audio from a vinyl turntable and stream it over LAN. See [findings.md](findings.md) for research notes.
+
+**OS dependencies:** BlueZ (`bluetoothd` + D-Bus) and PipeWire + WirePlumber (`libspa-0.2-bluetooth`, `pw-cli`, `pw-record`). No `ffmpeg`, `bluetoothctl`, `hcitool`, or `bt-agent` CLI tools required.
 
 ## 1. Preflight check on `lucaone`
 
@@ -101,7 +103,11 @@ cd ~/git/bluestreamer
 uv tool install --editable .
 ```
 
-Using `--editable` means `git pull` updates the installed `bluestreamer` command automatically without reinstalling (omit `--editable` if you prefer a snapshot install, and update with `uv tool install --reinstall .`).
+Using `--editable` means `git pull` updates code changes immediately; use [update.sh](update.sh) whenever dependencies or `.python-version` change (it pulls, reads `.python-version`, runs `uv tool install --python <version> --editable --force`, and restarts `bluestreamer.service`):
+
+```bash
+./update.sh
+```
 
 Alternatively, skip global install and run directly from the repo with `uv run bluestreamer ...`.
 
@@ -123,13 +129,12 @@ To customize colors, layout, or markup, edit [src/bluestreamer/player.html](src/
 # Inspect adapter details and verify Loudspeaker class bits (0x0414) + Audio Sink UUID
 bluestreamer show --check
 
-# Power on, enable pairable/discoverable, and keep a persistent NoInputNoOutput
-# pairing agent running (prefers bt-agent if installed, else bluetoothctl --agent NoInputNoOutput
-# with automatic "yes" replies to Authorize service / Confirm passkey / Accept pairing prompts)
+# Power on, enable pairable/discoverable, and run a persistent NoInputNoOutput
+# BlueZ D-Bus pairing agent (auto-authorizes services/passkeys with no CLI scraping)
 bluestreamer sink
 
 # Optional flags:
-bluestreamer sink --agent bluetoothctl --timeout 120
+bluestreamer sink --timeout 120
 bluestreamer sink --strict-class
 bluestreamer sink --no-agent
 ```
@@ -164,7 +169,7 @@ journalctl --user -u bluestreamer -f
 
 *(If a manual `bluestreamer stream` is already running on port `8099`, stop it with `pkill -f "bluestreamer stream"` before starting the service.)*
 
-To run it directly in the foreground (requires `ffmpeg` and `pw-record` on `lucaone`):
+To run it directly in the foreground (uses `pw-record` + built-in PyAV MP3 encoder; no `ffmpeg` binary required):
 
 ```bash
 bluestreamer stream          # uses config.toml (wait = true by default)

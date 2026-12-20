@@ -57,7 +57,7 @@ if [[ -r /etc/os-release ]]; then
 fi
 
 hdr "Core Tools"
-for cmd in bluetoothctl python3 uv; do
+for cmd in python3 uv; do
     if p="$(command -v "$cmd" 2>/dev/null)"; then
         ok "$cmd found ($p)"
     else
@@ -75,12 +75,13 @@ else
     hint "Run 'uv tool install --editable ~/git/bluestreamer'"
 fi
 
-if p="$(command -v bt-agent 2>/dev/null)"; then
-    ok "bt-agent found ($p)"
-else
-    warn "bt-agent not installed (optional; bluestreamer falls back to interactive bluetoothctl)"
-    hint "sudo apt install bluez-tools"
-fi
+for cmd in bluetoothctl bt-agent; do
+    if p="$(command -v "$cmd" 2>/dev/null)"; then
+        ok "$cmd found ($p) [optional — bluestreamer uses BlueZ D-Bus directly]"
+    else
+        warn "$cmd not installed (optional — bluestreamer uses BlueZ D-Bus directly)"
+    fi
+done
 
 hdr "BlueZ Config ($MAIN_CONF)"
 if [[ ! -r "$MAIN_CONF" ]]; then
@@ -276,18 +277,18 @@ else
 fi
 
 hdr "Playback & Streaming Tools"
-for cmd in wpctl pw-play pw-record ffmpeg pactl; do
+for cmd in wpctl pw-cli pw-play pw-record; do
     if p="$(command -v "$cmd" 2>/dev/null)"; then
         ok "$cmd found ($p)"
     else
-        if [[ "$cmd" == "ffmpeg" ]]; then
-            warn "ffmpeg not installed (needed if re-streaming over LAN to Mac)"
-            hint "sudo apt install ffmpeg"
-        else
-            warn "$cmd not found"
-        fi
+        warn "$cmd not found"
     fi
 done
+if p="$(command -v ffmpeg 2>/dev/null)"; then
+    ok "ffmpeg found ($p) [optional — bluestreamer encodes MP3 via PyAV]"
+else
+    warn "ffmpeg not installed (optional — bluestreamer encodes MP3 via PyAV)"
+fi
 
 if command -v wpctl >/dev/null 2>&1; then
     hdr "PipeWire Devices (wpctl status)"
