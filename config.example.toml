@@ -1,4 +1,4 @@
-# Copy to ~/.config/bluestreamer/config.toml (setup.sh creates it automatically if missing).
+# Copy to config.toml in the repo root (gitignored; setup.sh creates it automatically if missing).
 # CLI flags always override values set here.
 
 [device]

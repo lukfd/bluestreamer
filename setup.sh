@@ -73,7 +73,7 @@ A2DP Audio Sink operation:
   5. Add <user> to the 'audio' group for headless /dev/snd playback
      (skip with --skip-audio-group).
   6. Install bluestreamer via 'uv tool install --editable .' (skip with --skip-install).
-  7. Create ~/.config/bluestreamer/config.toml if missing (never overwrites).
+  7. Create ./config.toml from config.example.toml if missing (gitignored, never overwrites).
   8. Install & enable ~/.config/systemd/user/bluestreamer.service running
      'bluestreamer stream --wait' (skip with --skip-service).
 
@@ -218,8 +218,7 @@ resolve_target_user() {
 
     [[ -n "$BT_NAME" ]] || BT_NAME="$(hostname -s 2>/dev/null || hostname)"
 
-    CFG_DIR="$TARGET_HOME/.config/bluestreamer"
-    CFG_FILE="$CFG_DIR/config.toml"
+    CFG_FILE="$SCRIPT_DIR/config.toml"
     SERVICE_DIR="$TARGET_HOME/.config/systemd/user"
     SERVICE_FILE="$SERVICE_DIR/bluestreamer.service"
 }
@@ -694,12 +693,10 @@ seed_config() {
     elif [[ ! -f "$SCRIPT_DIR/config.example.toml" ]]; then
         note "config.example.toml not found in $SCRIPT_DIR; skipping default config."
     elif [[ "$DRY_RUN" -eq 1 ]]; then
-        note "[dry-run] mkdir -p $CFG_DIR"
         note "[dry-run] cp $SCRIPT_DIR/config.example.toml $CFG_FILE"
     else
-        mkdir -p "$CFG_DIR"
         cp "$SCRIPT_DIR/config.example.toml" "$CFG_FILE"
-        [[ "$(id -un)" != "$TARGET_USER" ]] && chown -R "$TARGET_USER:$TARGET_USER" "$CFG_DIR"
+        [[ "$(id -un)" != "$TARGET_USER" ]] && chown "$TARGET_USER:$TARGET_USER" "$CFG_FILE"
         note "Created $CFG_FILE from config.example.toml"
     fi
 }

@@ -30,7 +30,8 @@ import av
 from . import bluez
 from .encoder import Mp3Encoder
 
-DEFAULT_CONFIG_PATH = Path.home() / ".config" / "bluestreamer" / "config.toml"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_CONFIG_PATH = REPO_ROOT / "config.toml"
 DEFAULT_CLASS = "0x240414"  # Audio/Video — Loudspeaker
 DEVICE_CLASS_MASK = 0x001FFF  # Major + Minor device class bits (ignores dynamic service bits)
 DEFAULT_MAIN_CONF = Path("/etc/bluetooth/main.conf")
@@ -49,9 +50,16 @@ BLUEZ_NODE_MAC_RE = re.compile(r"^bluez_input\.([0-9A-Fa-f]{2}(?:_[0-9A-Fa-f]{2}
 
 
 def load_config(path: Path | None = None) -> dict[str, dict[str, Any]]:
-    """Load optional TOML config from ~/.config/bluestreamer/config.toml (or BLUESTREAMER_CONFIG)."""
+    """Load optional TOML config from repo-root config.toml (or BLUESTREAMER_CONFIG)."""
     env_path = os.environ.get("BLUESTREAMER_CONFIG")
-    cfg_path = path or (Path(env_path).expanduser() if env_path else DEFAULT_CONFIG_PATH)
+    if path is not None:
+        cfg_path = path
+    elif env_path:
+        cfg_path = Path(env_path).expanduser()
+    elif DEFAULT_CONFIG_PATH.is_file():
+        cfg_path = DEFAULT_CONFIG_PATH
+    else:
+        cfg_path = Path.cwd() / "config.toml"
     if not cfg_path.is_file():
         return {}
     try:

@@ -311,14 +311,14 @@ check_headless_persistence() {
 
 check_config_and_service() {
     hdr "bluestreamer Config & Service"
-    local cfg_file="${BLUESTREAMER_CONFIG:-$HOME/.config/bluestreamer/config.toml}"
+    local cfg_file="${BLUESTREAMER_CONFIG:-$SCRIPT_DIR/config.toml}"
     local unit_file="$HOME/.config/systemd/user/bluestreamer.service"
 
     if [[ -f "$cfg_file" ]]; then
         ok "Config found ($cfg_file)"
     else
         warn "Config not found at $cfg_file (using built-in defaults)"
-        hint "Run ./setup.sh or copy config.example.toml to $cfg_file"
+        hint "Run ./setup.sh or 'cp config.example.toml config.toml'"
     fi
 
     if [[ ! -f "$unit_file" ]]; then

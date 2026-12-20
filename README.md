@@ -127,9 +127,9 @@ Using `--editable` means `git pull` updates code changes immediately; use [updat
 
 Alternatively, skip global install and run directly from the repo with `uv run bluestreamer ...`.
 
-## 4. Configuration (`~/.config/bluestreamer/config.toml`)
+## 4. Configuration (`config.toml`)
 
-`./setup.sh` copies the generic [config.example.toml](config.example.toml) to `~/.config/bluestreamer/config.toml` if it doesn't exist (never overwriting edits). All values are optional, and CLI flags always override the file (pass `--config PATH` or set `BLUESTREAMER_CONFIG` to use a different path):
+`./setup.sh` copies the generic [config.example.toml](config.example.toml) to `config.toml` in the repo root (gitignored) if it doesn't exist — or copy it manually with `cp config.example.toml config.toml`. All values are optional, and CLI flags always override the file (pass `--config PATH` or set `BLUESTREAMER_CONFIG` to use a different path):
 
 - **`[device]`**: preferred paired device `name`, optional `mac`, and expected Bluetooth `class`.
 - **`[stream]`**: `host`, `port` (default `8099`), `bitrate`, `rate`, `wait` (keep server up & auto-attach), and optional `source`.
