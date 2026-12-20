@@ -2,26 +2,27 @@
 # CLI flags always override values set here.
 
 [device]
-# Preferred paired device name substring (used by `bluestreamer connect` when multiple devices are paired).
-name = "ITTB401"
-# Optional explicit MAC address for `bluestreamer connect`:
-# mac = "00:00:00:98:77:69"
+# Preferred paired device name substring (used by `bluestreamer connect` and `/reconnect`
+# when multiple devices are paired).
+# name = "My Turntable"
+# Optional explicit MAC address:
+# mac = "AA:BB:CC:DD:EE:FF"
 # Expected Bluetooth device class (default Loudspeaker):
 class = "0x240414"
 
 [stream]
 host = "0.0.0.0"
-# Avoid 8080 if forwarded on your router.
+# Change if port 8099 is already in use on your host.
 port = 8099
 bitrate = "192k"
 rate = 44100
-# Keep HTTP server running and auto-attach whenever the turntable connects:
+# Keep HTTP server running and auto-attach whenever a bluez_input.* node connects:
 wait = true
 # Optional explicit PipeWire node name (otherwise auto-detects bluez_input.*):
-# source = "bluez_input.00_00_00_98_77_69.2"
+# source = "bluez_input.AA_BB_CC_DD_EE_FF.2"
 
 [ui]
-title = "Luca's Turntable"
-subtitle = "bluestreamer · lucaone"
+title = "My Turntable"
+subtitle = "bluestreamer"
 label_top = "Side A"
-label_bottom = "ITTB401"
+label_bottom = "VINYL"

@@ -374,13 +374,13 @@ run_restore() {
         as_root systemctl restart bluetooth
     fi
 
-    if [[ "$wp_existed" == "yes" && -f "$bdir/51-bluez-config.lua.bak" ]]; then
+    if [[ "$wp_existed" == "yes" && -f "$bdir/$(basename "$orig_wp_file").bak" ]]; then
         info "Restoring $orig_wp_file"
         if [[ "$DRY_RUN" -eq 1 ]]; then
-            note "[dry-run] cp -p $bdir/51-bluez-config.lua.bak $orig_wp_file"
+            note "[dry-run] cp -p $bdir/$(basename "$orig_wp_file").bak $orig_wp_file"
         else
             mkdir -p "$(dirname "$orig_wp_file")"
-            cp -p "$bdir/51-bluez-config.lua.bak" "$orig_wp_file"
+            cp -p "$bdir/$(basename "$orig_wp_file").bak" "$orig_wp_file"
         fi
         as_user_systemctl restart wireplumber
     elif [[ "$wp_existed" == "no" ]]; then
@@ -456,8 +456,25 @@ if command -v wireplumber >/dev/null 2>&1; then
 else
     WP_VER=""
 fi
+
 if [[ -n "$WP_VER" && "$WP_VER" != 0.4.* ]]; then
-    die "Detected WirePlumber $WP_VER; this script targets WirePlumber 0.4.x (Ubuntu 24.04). Update ~/.config/wireplumber/wireplumber.conf.d/ manually."
+    WP_MODE="0.5"
+    WP_DIR="$TARGET_HOME/.config/wireplumber/wireplumber.conf.d"
+    WP_FILE="$WP_DIR/51-bluez-config.conf"
+    WP_BACKUP_NAME="51-bluez-config.conf.bak"
+    WP_CONTENT='wireplumber.profiles = {
+  main = {
+    monitor.bluez.seat-monitoring = disabled
+  }
+}
+'
+else
+    WP_MODE="0.4"
+    WP_DIR="$TARGET_HOME/.config/wireplumber/bluetooth.lua.d"
+    WP_FILE="$WP_DIR/51-bluez-config.lua"
+    WP_BACKUP_NAME="51-bluez-config.lua.bak"
+    WP_CONTENT='bluez_monitor.properties["with-logind"] = false
+'
 fi
 
 # Resolve backup directory
@@ -505,7 +522,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
         note "[dry-run] $BT_DROPIN_FILE does not exist (recorded in state.env)"
     fi
     if [[ "$WP_FILE_EXISTED" == "yes" ]]; then
-        note "[dry-run] cp -p $WP_FILE $BACKUP_DIR/51-bluez-config.lua.bak"
+        note "[dry-run] cp -p $WP_FILE $BACKUP_DIR/$WP_BACKUP_NAME"
     else
         note "[dry-run] $WP_FILE does not exist (recorded in state.env)"
     fi
@@ -522,7 +539,7 @@ else
         cp -p "$BT_DROPIN_FILE" "$BACKUP_DIR/no-hostname-plugin.conf.bak"
     fi
     if [[ "$WP_FILE_EXISTED" == "yes" ]]; then
-        cp -p "$WP_FILE" "$BACKUP_DIR/51-bluez-config.lua.bak"
+        cp -p "$WP_FILE" "$BACKUP_DIR/$WP_BACKUP_NAME"
     fi
     if [[ "$SERVICE_EXISTED" == "yes" ]]; then
         cp -p "$SERVICE_FILE" "$BACKUP_DIR/bluestreamer.service.bak"
@@ -671,17 +688,14 @@ else
     as_root loginctl enable-linger "$TARGET_USER"
 fi
 
-# 4. Disable WirePlumber 0.4.x logind seat monitoring
-info "Configuring WirePlumber 0.4.x override at $WP_FILE"
-WP_CONTENT='bluez_monitor.properties["with-logind"] = false
-'
+# 4. Disable WirePlumber logind seat monitoring (0.4.x Lua or 0.5.x+ SPA-JSON)
+info "Configuring WirePlumber ${WP_MODE}.x override at $WP_FILE"
 if [[ -f "$WP_FILE" ]] && [[ "$(cat "$WP_FILE")" == "${WP_CONTENT%$'\n'}" ]]; then
     note "$WP_FILE already configured (no changes needed)."
 else
     if [[ "$DRY_RUN" -eq 1 ]]; then
         note "[dry-run] mkdir -p $WP_DIR"
-        note "[dry-run] write $WP_FILE:"
-        note "          bluez_monitor.properties[\"with-logind\"] = false"
+        note "[dry-run] write $WP_FILE (WirePlumber ${WP_MODE}.x seat-monitoring override)"
         note "[dry-run] systemctl --user restart wireplumber"
     else
         mkdir -p "$WP_DIR"

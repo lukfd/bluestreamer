@@ -444,6 +444,103 @@
       text-align: right;
     }
 
+    /* Live Stereo Level Meter */
+    .meter-box {
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 9px 12px 8px;
+      margin-bottom: 12px;
+    }
+
+    .meter-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 6px;
+    }
+
+    .meter-title {
+      font-size: 0.62rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+    }
+
+    .meter-readout {
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      color: var(--muted);
+    }
+
+    .meter-readout.is-clip { color: #ea8985; font-weight: 650; }
+    .meter-readout.is-silent { color: #f0c078; }
+
+    .meter-row {
+      display: grid;
+      grid-template-columns: 12px 1fr;
+      align-items: center;
+      gap: 7px;
+      margin-bottom: 4px;
+    }
+
+    .meter-row:last-child { margin-bottom: 0; }
+
+    .meter-ch {
+      font-family: var(--font-mono);
+      font-size: 0.62rem;
+      color: var(--muted);
+    }
+
+    .meter-track {
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(243, 236, 225, 0.09);
+      overflow: hidden;
+    }
+
+    .meter-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #6fbf73 0%, #d99a4e 72%, #e06c68 96%);
+      transition: width 0.14s ease-out;
+    }
+
+    /* Reconnect Banner */
+    .reconnect-bar {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: rgba(217, 154, 78, 0.12);
+      border: 1px solid rgba(217, 154, 78, 0.30);
+      border-radius: 12px;
+      padding: 8px 10px 8px 12px;
+      margin-bottom: 12px;
+      font-size: 0.74rem;
+      color: #f6dec0;
+    }
+
+    .reconnect-bar.is-visible { display: flex; }
+
+    .reconnect-btn {
+      background: var(--accent);
+      border: none;
+      color: #19130d;
+      font-family: var(--font-ui);
+      font-size: 0.72rem;
+      font-weight: 650;
+      padding: 5px 11px;
+      border-radius: 8px;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .reconnect-btn:hover { filter: brightness(1.08); }
+    .reconnect-btn:disabled { opacity: 0.55; cursor: wait; }
+
     /* Info Strip */
     .stats {
       display: grid;
@@ -719,6 +816,26 @@
       </div>
     </section>
 
+    <div class="reconnect-bar" id="reconnectBar">
+      <span id="reconnectMsg">Turntable disconnected</span>
+      <button class="reconnect-btn" id="reconnectBtn" type="button">Reconnect</button>
+    </div>
+
+    <section class="meter-box" aria-label="Live audio level">
+      <div class="meter-head">
+        <span class="meter-title">Signal level</span>
+        <span class="meter-readout" id="meterReadout">&mdash; dBFS</span>
+      </div>
+      <div class="meter-row">
+        <span class="meter-ch">L</span>
+        <div class="meter-track"><div class="meter-fill" id="meterL"></div></div>
+      </div>
+      <div class="meter-row">
+        <span class="meter-ch">R</span>
+        <div class="meter-track"><div class="meter-fill" id="meterR"></div></div>
+      </div>
+    </section>
+
     <section class="stats" aria-label="Stream info">
       <div class="stat">
         <div class="stat-label">Format</div>
@@ -768,6 +885,7 @@
           <span class="nerd-k">Dropped</span><span class="nerd-v" id="nDropped">&mdash;</span>
           <span class="nerd-k">Last frame</span><span class="nerd-v" id="nLastChunk">&mdash;</span>
           <span class="nerd-k">Listeners</span><span class="nerd-v" id="nListeners">&mdash;</span>
+          <span class="nerd-k">Level (L/R)</span><span class="nerd-v" id="nLevels">&mdash;</span>
           <span class="nerd-k">Host</span><span class="nerd-v" id="nHost">&mdash;</span>
         </div>
 
@@ -785,7 +903,7 @@
           <span class="nerd-k">Buffer ahead</span><span class="nerd-v" id="nBuffer">&mdash;</span>
           <span class="nerd-k">Playtime</span><span class="nerd-v" id="nPlaytime">&mdash;</span>
           <span class="nerd-k">Ready state</span><span class="nerd-v" id="nReadyState">&mdash;</span>
-          <span class="nerd-k">/status RTT</span><span class="nerd-v" id="nRtt">&mdash;</span>
+          <span class="nerd-k">Status feed</span><span class="nerd-v" id="nRtt">&mdash;</span>
         </div>
       </div>
     </details>
@@ -814,6 +932,12 @@
       const uiSubtitle = document.getElementById("uiSubtitle");
       const uiLabelTop = document.getElementById("uiLabelTop");
       const uiLabelBottom = document.getElementById("uiLabelBottom");
+      const reconnectBar = document.getElementById("reconnectBar");
+      const reconnectMsg = document.getElementById("reconnectMsg");
+      const reconnectBtn = document.getElementById("reconnectBtn");
+      const meterReadout = document.getElementById("meterReadout");
+      const meterL = document.getElementById("meterL");
+      const meterR = document.getElementById("meterR");
       const nLiveKbps = document.getElementById("nLiveKbps");
       const sparkLine = document.getElementById("sparkLine");
       const sparkArea = document.getElementById("sparkArea");
@@ -823,6 +947,7 @@
       const nDropped = document.getElementById("nDropped");
       const nLastChunk = document.getElementById("nLastChunk");
       const nListeners = document.getElementById("nListeners");
+      const nLevels = document.getElementById("nLevels");
       const nHost = document.getElementById("nHost");
       const nBtName = document.getElementById("nBtName");
       const nBtMac = document.getElementById("nBtMac");
@@ -848,6 +973,42 @@
       audio.volume = lastVolume;
       audio.muted = localStorage.getItem("bluestreamer.muted") === "1";
 
+      const VINYL_ARTWORK = "data:image/svg+xml;utf8," + encodeURIComponent(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">' +
+        '<rect width="256" height="256" fill="#181411"/>' +
+        '<circle cx="128" cy="128" r="108" fill="#11100f" stroke="#2c2621" stroke-width="4"/>' +
+        '<circle cx="128" cy="128" r="88" fill="none" stroke="#221e1b" stroke-width="2"/>' +
+        '<circle cx="128" cy="128" r="68" fill="none" stroke="#221e1b" stroke-width="2"/>' +
+        '<circle cx="128" cy="128" r="42" fill="#c96f32" stroke="#f2e4cc" stroke-width="5"/>' +
+        '<circle cx="128" cy="128" r="8" fill="#181411"/></svg>'
+      );
+
+      let lastMetaKey = "";
+
+      function updateMediaSession(title, subtitle) {
+        if (!("mediaSession" in navigator)) return;
+        const key = `${title}|${subtitle}`;
+        if (key !== lastMetaKey) {
+          lastMetaKey = key;
+          try {
+            navigator.mediaSession.metadata = new MediaMetadata({
+              title: title || "Turntable",
+              artist: subtitle || "bluestreamer",
+              album: "Live Vinyl Stream",
+              artwork: [{ src: VINYL_ARTWORK, sizes: "256x256", type: "image/svg+xml" }],
+            });
+          } catch { /* ignore older browsers */ }
+        }
+      }
+
+      if ("mediaSession" in navigator) {
+        try {
+          navigator.mediaSession.setActionHandler("play", () => startLive());
+          navigator.mediaSession.setActionHandler("pause", () => stopLive());
+          navigator.mediaSession.setActionHandler("stop", () => stopLive());
+        } catch { /* ignore unsupported actions */ }
+      }
+
       function setStatus(state, label) {
         statusPill.className = "status-pill" + (state ? ` is-${state}` : "");
         statusText.textContent = label;
@@ -866,6 +1027,9 @@
         player.classList.toggle("is-playing", playing);
         playIcon.innerHTML = playing ? PAUSE_PATH : PLAY_PATH;
         playBtn.setAttribute("aria-label", playing ? "Pause stream" : "Play stream");
+        if ("mediaSession" in navigator) {
+          navigator.mediaSession.playbackState = playing ? "playing" : "paused";
+        }
       }
 
       function startLive() {
@@ -1006,9 +1170,143 @@
         nReadyState.textContent = READY_STATES[audio.readyState] || String(audio.readyState);
       }
 
+      function dbToPct(db) {
+        if (typeof db !== "number" || Number.isNaN(db)) return 0;
+        return Math.max(0, Math.min(100, ((db + 60) / 60) * 100));
+      }
+
+      reconnectBtn.addEventListener("click", async () => {
+        reconnectBtn.disabled = true;
+        reconnectMsg.textContent = "Connecting…";
+        try {
+          const res = await fetch("/reconnect", { method: "POST" });
+          const data = await res.json();
+          if (res.ok && data.ok) {
+            reconnectMsg.textContent = `Connected to ${data.name || data.mac}`;
+            setTimeout(() => pollStatus(), 1200);
+          } else {
+            reconnectMsg.textContent = data.error || "Reconnect failed";
+          }
+        } catch {
+          reconnectMsg.textContent = "Could not reach server";
+        } finally {
+          reconnectBtn.disabled = false;
+        }
+      });
+
       function setBadge(el, text, cls) {
         el.textContent = text;
         el.className = "nerd-v" + (cls ? ` ${cls}` : "");
+      }
+
+      let lastSparkAt = 0;
+
+      function applyStatus(data, feedLabel, feedCls) {
+        statFormat.textContent = `${data.format} ${data.bitrate}`;
+        statListeners.textContent = String(data.listeners);
+        statUptime.textContent = formatUptime(data.uptime);
+        if (data.source) {
+          sourceText.textContent = data.source;
+          sourceText.title = data.source;
+        } else {
+          sourceText.textContent = "Waiting for Bluetooth audio…";
+          sourceText.title = "No active bluez_input.* PipeWire source";
+        }
+
+        if (data.ui && typeof data.ui === "object") {
+          if (data.ui.title) {
+            uiTitle.textContent = data.ui.title;
+            document.title = data.ui.title;
+          }
+          if (data.ui.subtitle) uiSubtitle.textContent = data.ui.subtitle;
+          if (data.ui.label_top) uiLabelTop.textContent = data.ui.label_top;
+          if (data.ui.label_bottom) uiLabelBottom.textContent = data.ui.label_bottom;
+        }
+        updateMediaSession(uiTitle.textContent, uiSubtitle.textContent);
+
+        // Reconnect bar visibility
+        const showReconnect = !data.active && !data.source;
+        reconnectBar.classList.toggle("is-visible", showReconnect);
+        if (showReconnect && !reconnectBtn.disabled && reconnectMsg.textContent.startsWith("Connected")) {
+          reconnectMsg.textContent = "Turntable disconnected";
+        }
+
+        // Live stereo level meter (updates at 5 Hz over SSE)
+        const lv = data.levels;
+        if (lv && data.active) {
+          meterL.style.width = `${dbToPct(lv.peak_l_db).toFixed(1)}%`;
+          meterR.style.width = `${dbToPct(lv.peak_r_db).toFixed(1)}%`;
+          const peakMax = Math.max(lv.peak_l_db, lv.peak_r_db);
+          if (lv.clipping) {
+            meterReadout.textContent = `${peakMax.toFixed(1)} dBFS · CLIP`;
+            meterReadout.className = "meter-readout is-clip";
+          } else if (peakMax <= -42) {
+            meterReadout.textContent = `${peakMax.toFixed(1)} dBFS · quiet`;
+            meterReadout.className = "meter-readout is-silent";
+          } else {
+            meterReadout.textContent = `${peakMax.toFixed(1)} dBFS`;
+            meterReadout.className = "meter-readout";
+          }
+          nLevels.textContent = `${lv.peak_l_db.toFixed(1)} / ${lv.peak_r_db.toFixed(1)} dB (RMS ${lv.rms_db.toFixed(1)})`;
+        } else {
+          meterL.style.width = "0%";
+          meterR.style.width = "0%";
+          meterReadout.textContent = "— dBFS";
+          meterReadout.className = "meter-readout";
+          nLevels.textContent = "—";
+        }
+
+        // Nerdy stream stats (throttle sparkline to ~1 sample/sec)
+        const kbps = typeof data.live_kbps === "number" ? data.live_kbps : null;
+        nLiveKbps.textContent = kbps !== null ? `${kbps.toFixed(1)} kbps` : "—";
+        const now = performance.now();
+        if (now - lastSparkAt >= 950) {
+          lastSparkAt = now;
+          updateSparkline(kbps);
+        }
+        const chLabel = data.channels === 2 ? "stereo" : `${data.channels}ch`;
+        nEncoding.textContent = `${data.format} ${data.bitrate} · ${(data.rate / 1000).toFixed(1)} kHz ${chLabel}`;
+        nBytes.textContent = formatBytes(data.bytes);
+        nChunks.textContent = typeof data.chunks === "number" ? data.chunks.toLocaleString() : "—";
+        const dropped = typeof data.dropped_chunks === "number" ? data.dropped_chunks : 0;
+        setBadge(nDropped, String(dropped), dropped > 0 ? "warn" : "ok");
+        if (typeof data.last_chunk_ms === "number") {
+          const cls = data.last_chunk_ms < 1000 ? "ok" : data.last_chunk_ms < 4000 ? "warn" : "bad";
+          setBadge(nLastChunk, `${data.last_chunk_ms} ms ago`, cls);
+        } else {
+          setBadge(nLastChunk, "—", "");
+        }
+        const peak = typeof data.peak_listeners === "number" ? data.peak_listeners : data.listeners;
+        nListeners.textContent = `${data.listeners} live (peak ${peak})`;
+        nHost.textContent = data.host || window.location.hostname;
+
+        // Bluetooth stats
+        nBtName.textContent = data.bt_name || "—";
+        nBtMac.textContent = data.bt_mac || "—";
+        nBtCodec.textContent = data.bt_codec || "—";
+        if (data.bt_connected === true) {
+          setBadge(nBtConn, data.bt_trusted ? "Connected (trusted)" : "Connected", "ok");
+        } else if (data.bt_connected === false) {
+          setBadge(nBtConn, "Disconnected", "bad");
+        } else {
+          setBadge(nBtConn, "—", "");
+        }
+        if (typeof data.bt_rssi === "number") {
+          const rCls = data.bt_rssi >= -55 ? "ok" : data.bt_rssi >= -72 ? "warn" : "bad";
+          const label = data.bt_rssi === 0 ? "0 (optimal)" : `${data.bt_rssi} dBm`;
+          setBadge(nBtRssi, label, rCls);
+        } else {
+          setBadge(nBtRssi, "—", "");
+        }
+
+        if (feedLabel) setBadge(nRtt, feedLabel, feedCls || "");
+        updateBrowserStats();
+
+        if (!data.active && audio.paused) {
+          setStatus("offline", "No audio");
+        } else if (data.active && audio.paused && statusText.textContent === "No audio") {
+          setStatus("", "Ready");
+        }
       }
 
       async function pollStatus() {
@@ -1017,85 +1315,36 @@
           const res = await fetch("/status", { cache: "no-store" });
           const rtt = Math.round(performance.now() - t0);
           if (!res.ok) throw new Error("bad status");
-          const data = await res.json();
-          statFormat.textContent = `${data.format} ${data.bitrate}`;
-          statListeners.textContent = String(data.listeners);
-          statUptime.textContent = formatUptime(data.uptime);
-          if (data.source) {
-            sourceText.textContent = data.source;
-            sourceText.title = data.source;
-          } else {
-            sourceText.textContent = "Waiting for Bluetooth audio…";
-            sourceText.title = "No active bluez_input.* PipeWire source";
-          }
-
-          if (data.ui && typeof data.ui === "object") {
-            if (data.ui.title) {
-              uiTitle.textContent = data.ui.title;
-              document.title = data.ui.title;
-            }
-            if (data.ui.subtitle) uiSubtitle.textContent = data.ui.subtitle;
-            if (data.ui.label_top) uiLabelTop.textContent = data.ui.label_top;
-            if (data.ui.label_bottom) uiLabelBottom.textContent = data.ui.label_bottom;
-          }
-
-          // Nerdy stream stats
-          const kbps = typeof data.live_kbps === "number" ? data.live_kbps : null;
-          nLiveKbps.textContent = kbps !== null ? `${kbps.toFixed(1)} kbps` : "—";
-          updateSparkline(kbps);
-          const chLabel = data.channels === 2 ? "stereo" : `${data.channels}ch`;
-          nEncoding.textContent = `${data.format} ${data.bitrate} · ${(data.rate / 1000).toFixed(1)} kHz ${chLabel}`;
-          nBytes.textContent = formatBytes(data.bytes);
-          nChunks.textContent = typeof data.chunks === "number" ? data.chunks.toLocaleString() : "—";
-          const dropped = typeof data.dropped_chunks === "number" ? data.dropped_chunks : 0;
-          setBadge(nDropped, String(dropped), dropped > 0 ? "warn" : "ok");
-          if (typeof data.last_chunk_ms === "number") {
-            const cls = data.last_chunk_ms < 1000 ? "ok" : data.last_chunk_ms < 4000 ? "warn" : "bad";
-            setBadge(nLastChunk, `${data.last_chunk_ms} ms ago`, cls);
-          } else {
-            setBadge(nLastChunk, "—", "");
-          }
-          const peak = typeof data.peak_listeners === "number" ? data.peak_listeners : data.listeners;
-          nListeners.textContent = `${data.listeners} live (peak ${peak})`;
-          nHost.textContent = data.host || window.location.hostname;
-
-          // Bluetooth stats
-          nBtName.textContent = data.bt_name || "—";
-          nBtMac.textContent = data.bt_mac || "—";
-          nBtCodec.textContent = data.bt_codec || "—";
-          if (data.bt_connected === true) {
-            setBadge(nBtConn, data.bt_trusted ? "Connected (trusted)" : "Connected", "ok");
-          } else if (data.bt_connected === false) {
-            setBadge(nBtConn, "Disconnected", "bad");
-          } else {
-            setBadge(nBtConn, "—", "");
-          }
-          if (typeof data.bt_rssi === "number") {
-            const rCls = data.bt_rssi >= -5 ? "ok" : data.bt_rssi >= -15 ? "warn" : "bad";
-            const desc = data.bt_rssi === 0 ? "optimal" : `${data.bt_rssi} dB`;
-            setBadge(nBtRssi, `${data.bt_rssi} (${desc})`, rCls);
-          } else {
-            setBadge(nBtRssi, "—", "");
-          }
-
-          nRtt.textContent = `${rtt} ms`;
-          updateBrowserStats();
-
-          if (!data.active && audio.paused) {
-            setStatus("offline", "No audio");
-          } else if (data.active && audio.paused && statusText.textContent === "No audio") {
-            setStatus("", "Ready");
-          }
+          applyStatus(await res.json(), `Polling (${rtt} ms)`, "warn");
         } catch {
           if (audio.paused) setStatus("offline", "Offline");
           setBadge(nRtt, "error", "bad");
         }
       }
 
+      function startStatusStream() {
+        if (!("EventSource" in window)) {
+          pollStatus();
+          setInterval(pollStatus, 1000);
+          return;
+        }
+        const es = new EventSource("/events");
+        es.onopen = () => setBadge(nRtt, "SSE live (5 Hz)", "ok");
+        es.onmessage = (ev) => {
+          try {
+            applyStatus(JSON.parse(ev.data), "SSE live (5 Hz)", "ok");
+          } catch { /* ignore malformed frame */ }
+        };
+        es.onerror = () => {
+          if (audio.paused) setStatus("offline", "Offline");
+          setBadge(nRtt, "SSE reconnecting…", "warn");
+        };
+      }
+
       updateVolumeUI();
+      updateMediaSession(uiTitle.textContent, uiSubtitle.textContent);
       updateBrowserStats();
-      pollStatus();
-      setInterval(pollStatus, 2000);
+      startStatusStream();
       setInterval(updateBrowserStats, 1000);
       // Try gentle autoplay (browsers that block it simply stay in "Ready")
       startLive();

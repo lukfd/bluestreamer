@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import argparse
+import array
 import http.server
 import importlib.resources
 import json
+import math
 import os
 import queue
 import re
@@ -34,6 +36,7 @@ DEFAULT_STREAM_BITRATE = "192k"
 DEFAULT_SAMPLE_RATE = 44100
 DEFAULT_CHANNELS = 2
 WAIT_POLL_SECONDS = 2.0
+SSE_INTERVAL_SECONDS = 0.2  # 5 Hz live push for smooth level meter
 
 NODE_NAME_RE = re.compile(r'^\s*node\.name\s*=\s*"([^"]+)"', re.MULTILINE)
 SECTION_RE = re.compile(r"^\s*\[([^\]]+)\]\s*$")
@@ -337,6 +340,43 @@ def cmd_connect(args: argparse.Namespace) -> int:
     return 0
 
 
+def _to_dbfs(value: float) -> float:
+    """Convert a linear amplitude (0..32768) to dBFS, floored at -60.0."""
+    if value <= 0.0:
+        return -60.0
+    return max(-60.0, round(20.0 * math.log10(value / 32768.0), 1))
+
+
+def compute_pcm_levels(pcm_bytes: bytes, channels: int = 2) -> dict[str, float | bool]:
+    """Compute peak L/R, RMS dBFS, and clipping flag from interleaved s16le PCM."""
+    usable = (len(pcm_bytes) // (channels * 2)) * (channels * 2)
+    if usable == 0:
+        return {"peak_l_db": -60.0, "peak_r_db": -60.0, "rms_db": -60.0, "clipping": False}
+
+    samples = array.array("h")
+    samples.frombytes(pcm_bytes[:usable])
+    if sys.byteorder == "big":
+        samples.byteswap()
+
+    if channels == 2:
+        left = samples[0::2]
+        right = samples[1::2]
+        peak_l = max((abs(x) for x in left), default=0)
+        peak_r = max((abs(x) for x in right), default=0)
+    else:
+        peak_l = peak_r = max((abs(x) for x in samples), default=0)
+
+    sum_sq = sum(x * x for x in samples)
+    rms = math.sqrt(sum_sq / len(samples)) if samples else 0.0
+    peak_max = max(peak_l, peak_r)
+    return {
+        "peak_l_db": _to_dbfs(peak_l),
+        "peak_r_db": _to_dbfs(peak_r),
+        "rms_db": _to_dbfs(rms),
+        "clipping": peak_max >= 32700,
+    }
+
+
 class _AudioBroadcaster:
     """Fan out live encoded MP3 chunks from a single pipeline to any number of HTTP clients."""
 
@@ -353,6 +393,25 @@ class _AudioBroadcaster:
         self._prev_bytes = 0
         self._prev_rate_at = self._started_at
         self._live_kbps = 0.0
+        self._levels: dict[str, float | bool] = {
+            "peak_l_db": -60.0,
+            "peak_r_db": -60.0,
+            "rms_db": -60.0,
+            "clipping": False,
+        }
+
+    def update_levels(self, levels: dict[str, float | bool]) -> None:
+        with self._lock:
+            self._levels = levels
+
+    def reset_levels(self) -> None:
+        with self._lock:
+            self._levels = {
+                "peak_l_db": -60.0,
+                "peak_r_db": -60.0,
+                "rms_db": -60.0,
+                "clipping": False,
+            }
 
     def subscribe(self) -> queue.Queue[bytes | None]:
         q: queue.Queue[bytes | None] = queue.Queue(maxsize=64)
@@ -421,6 +480,12 @@ class _AudioBroadcaster:
                 "dropped_chunks": self._dropped_chunks,
                 "live_kbps": round(self._live_kbps, 1),
                 "last_chunk_ms": last_chunk_ms,
+                "levels": dict(self._levels) if active else {
+                    "peak_l_db": -60.0,
+                    "peak_r_db": -60.0,
+                    "rms_db": -60.0,
+                    "clipping": False,
+                },
             }
 
     def close(self) -> None:
@@ -514,6 +579,30 @@ def _detect_bluez_source(*, exit_on_error: bool = True) -> str | None:
     return nodes[0]
 
 
+def _reconnect_configured_device(cfg: dict[str, dict[str, Any]]) -> tuple[str, str | None]:
+    """Reconnect the configured (or sole paired) Bluetooth device over BlueZ D-Bus."""
+    raw_devices = bluez.list_devices(paired_only=True)
+    devices = [
+        (str(d.get("Address", "")).upper(), str(d.get("Name") or d.get("Alias") or ""))
+        for d in raw_devices
+        if d.get("Address")
+    ]
+    mac_cfg = _cfg_get(cfg, "device", "mac")
+    name_cfg = _cfg_get(cfg, "device", "name")
+    target = resolve_connect_target(
+        devices,
+        mac=str(mac_cfg) if mac_cfg else None,
+        preferred_name=str(name_cfg) if name_cfg else None,
+    )
+    if target is None:
+        raise bluez.BlueZError(
+            "No unique paired device found to reconnect. Set [device] in config.toml or pair first."
+        )
+    mac, name = target
+    bluez.connect_device(mac)
+    return mac, name
+
+
 def _make_stream_handler(
     broadcaster: _AudioBroadcaster,
     state: dict[str, str | None],
@@ -521,9 +610,50 @@ def _make_stream_handler(
     bitrate: str,
     rate: int,
     display_host: str,
-    ui_cfg: dict[str, Any],
+    cfg: dict[str, dict[str, Any]],
+    stop_event: threading.Event,
 ):
+    ui_cfg = cfg.get("ui", {})
+
+    def build_status() -> dict[str, object]:
+        payload = broadcaster.snapshot()
+        payload.update(
+            {
+                "source": state.get("source"),
+                "format": "MP3",
+                "bitrate": bitrate,
+                "rate": rate,
+                "channels": DEFAULT_CHANNELS,
+                "host": display_host,
+                "ui": ui_cfg,
+            }
+        )
+        payload.update(bt_stats.get())
+        return payload
+
     class StreamHandler(http.server.BaseHTTPRequestHandler):
+        def _send_json(self, code: int, data: dict[str, object]) -> None:
+            body = json.dumps(data).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self) -> None:
+            path = self.path.split("?", 1)[0]
+            if path != "/reconnect":
+                self.send_error(404, "Not Found")
+                return
+            try:
+                mac, name = _reconnect_configured_device(cfg)
+                self._send_json(200, {"ok": True, "mac": mac, "name": name})
+            except bluez.BlueZError as exc:
+                self._send_json(502, {"ok": False, "error": str(exc)})
+            except Exception as exc:
+                self._send_json(500, {"ok": False, "error": str(exc)})
+
         def do_GET(self) -> None:
             path = self.path.split("?", 1)[0]
             if path in ("/", "/index.html"):
@@ -537,26 +667,24 @@ def _make_stream_handler(
                 return
 
             if path == "/status":
-                payload = broadcaster.snapshot()
-                payload.update(
-                    {
-                        "source": state.get("source"),
-                        "format": "MP3",
-                        "bitrate": bitrate,
-                        "rate": rate,
-                        "channels": DEFAULT_CHANNELS,
-                        "host": display_host,
-                        "ui": ui_cfg,
-                    }
-                )
-                payload.update(bt_stats.get())
-                body = json.dumps(payload).encode("utf-8")
+                self._send_json(200, build_status())
+                return
+
+            if path == "/events":
                 self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-store, no-cache")
+                self.send_header("Connection", "keep-alive")
+                self.send_header("X-Accel-Buffering", "no")
                 self.end_headers()
-                self.wfile.write(body)
+                try:
+                    while not stop_event.is_set():
+                        frame = f"data: {json.dumps(build_status())}\n\n".encode("utf-8")
+                        self.wfile.write(frame)
+                        self.wfile.flush()
+                        stop_event.wait(SSE_INTERVAL_SECONDS)
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
                 return
 
             if path != "/stream.mp3":
@@ -607,11 +735,7 @@ def cmd_stream(args: argparse.Namespace) -> int:
     port = args.port or int(_cfg_get(cfg, "stream", "port", DEFAULT_STREAM_PORT))
     bitrate = args.bitrate or str(_cfg_get(cfg, "stream", "bitrate", DEFAULT_STREAM_BITRATE))
     rate = args.rate or int(_cfg_get(cfg, "stream", "rate", DEFAULT_SAMPLE_RATE))
-    if args.wait is not None:
-        wait_mode = args.wait
-    else:
-        wait_mode = bool(_cfg_get(cfg, "stream", "wait", False))
-    ui_cfg = cfg.get("ui", {})
+    wait_mode = args.wait if args.wait is not None else bool(_cfg_get(cfg, "stream", "wait", False))
 
     initial_source = source_override or _detect_bluez_source(exit_on_error=not wait_mode)
 
@@ -701,10 +825,12 @@ def cmd_stream(args: argparse.Namespace) -> int:
                     chunk = os.read(fd, 4096)
                     if not chunk:
                         break
+                    broadcaster.update_levels(compute_pcm_levels(chunk, DEFAULT_CHANNELS))
                     encoder.feed(chunk)
             except OSError:
                 pass
             finally:
+                broadcaster.reset_levels()
                 _terminate_proc(pw_proc)
                 with active_proc_lock:
                     active_proc[0] = None
@@ -731,7 +857,9 @@ def cmd_stream(args: argparse.Namespace) -> int:
         display_host = socket.gethostname() if host in ("0.0.0.0", "::") else host
         if host in ("0.0.0.0", "::") and not display_host.endswith(".local"):
             display_host = f"{display_host}.local"
-        handler = _make_stream_handler(broadcaster, state, bt_stats, bitrate, rate, display_host, ui_cfg)
+        handler = _make_stream_handler(
+            broadcaster, state, bt_stats, bitrate, rate, display_host, cfg, stop_event
+        )
         server = http.server.ThreadingHTTPServer((host, port), handler)
         server.daemon_threads = True
 

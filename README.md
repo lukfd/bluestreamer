@@ -76,15 +76,31 @@ If you added `luca` to the `audio` group, restart your user session (`sudo login
    sudo loginctl enable-linger luca
    ```
 
-3. **Disable WirePlumber 0.4.x `logind` seat monitoring** so Bluetooth audio nodes appear over SSH:
+3. **Disable WirePlumber `logind` seat monitoring** so Bluetooth audio nodes appear over SSH:
 
-   ```bash
-   mkdir -p ~/.config/wireplumber/bluetooth.lua.d
-   cat <<'EOF' > ~/.config/wireplumber/bluetooth.lua.d/51-bluez-config.lua
-   bluez_monitor.properties["with-logind"] = false
-   EOF
-   systemctl --user restart wireplumber
-   ```
+   - **WirePlumber `0.4.x` (Ubuntu 24.04):**
+
+     ```bash
+     mkdir -p ~/.config/wireplumber/bluetooth.lua.d
+     cat <<'EOF' > ~/.config/wireplumber/bluetooth.lua.d/51-bluez-config.lua
+     bluez_monitor.properties["with-logind"] = false
+     EOF
+     systemctl --user restart wireplumber
+     ```
+
+   - **WirePlumber `0.5.x+` (Debian 13, Ubuntu 24.10+, Fedora, Arch):**
+
+     ```bash
+     mkdir -p ~/.config/wireplumber/wireplumber.conf.d
+     cat <<'EOF' > ~/.config/wireplumber/wireplumber.conf.d/51-bluez-config.conf
+     wireplumber.profiles = {
+       main = {
+         monitor.bluez.seat-monitoring = disabled
+       }
+     }
+     EOF
+     systemctl --user restart wireplumber
+     ```
 
 4. ***(Optional, for local 3.5 mm playback on `lucaone`)*** add `luca` to the `audio` group so PipeWire can access `/dev/snd/*` instead of falling back to Dummy Output, then log out/in (or reboot):
 
@@ -113,11 +129,33 @@ Alternatively, skip global install and run directly from the repo with `uv run b
 
 ## 4. Configuration (`~/.config/bluestreamer/config.toml`)
 
-`./setup.sh` copies [config.example.toml](config.example.toml) to `~/.config/bluestreamer/config.toml` if it doesn't exist (never overwriting edits). All values are optional, and CLI flags always override the file (pass `--config PATH` or set `BLUESTREAMER_CONFIG` to use a different path):
+`./setup.sh` copies the generic [config.example.toml](config.example.toml) to `~/.config/bluestreamer/config.toml` if it doesn't exist (never overwriting edits). All values are optional, and CLI flags always override the file (pass `--config PATH` or set `BLUESTREAMER_CONFIG` to use a different path):
 
 - **`[device]`**: preferred paired device `name`, optional `mac`, and expected Bluetooth `class`.
 - **`[stream]`**: `host`, `port` (default `8099`), `bitrate`, `rate`, `wait` (keep server up & auto-attach), and optional `source`.
-- **`[ui]`**: player page `title`, `subtitle`, `label_top`, and `label_bottom` (reflected live via `/status`).
+- **`[ui]`**: player page `title`, `subtitle`, `label_top`, and `label_bottom` (reflected live via `/status` and macOS `MediaSession`).
+
+Example config for **`lucaone` + iLive `ITTB401DW`**:
+
+```toml
+[device]
+name = "ITTB401"
+mac = "00:00:00:98:77:69"
+class = "0x240414"
+
+[stream]
+host = "0.0.0.0"
+port = 8099
+bitrate = "192k"
+rate = 44100
+wait = true
+
+[ui]
+title = "Luca's Turntable"
+subtitle = "bluestreamer · lucaone"
+label_top = "Side A"
+label_bottom = "ITTB401"
+```
 
 To customize colors, layout, or markup, edit [src/bluestreamer/player.html](src/bluestreamer/player.html) and refresh your browser (no restart needed).
 
@@ -177,7 +215,7 @@ bluestreamer stream --wait   # stay running when turntable disconnects
 bluestreamer stream --no-wait
 ```
 
-Then open **`http://lucaone.local:8099/`** in Safari or Chrome (click **Stats & details** for live bitrate sparkline, stream counters, Bluetooth link/RSSI, and browser buffer stats), or open `/stream.mp3` directly in any audio player. Defaults to port **`8099`** to avoid `8080`, which is forwarded on the router.
+Then open **`http://lucaone.local:8099/`** in Safari or Chrome — includes a live **5 Hz SSE-pushed** stereo L/R **dBFS level meter** (`GET /events`, with `GET /status` also available for scripts), macOS `MediaSession` controls (Control Center / keyboard media keys), a **Reconnect** button (`POST /reconnect`) when disconnected, and a collapsible **Stats & details** drawer (bitrate sparkline, stream counters, Bluetooth link/codec/RSSI, and browser buffer stats) — or open `/stream.mp3` directly in any audio player. Defaults to port **`8099`**.
 
 ```bash
 # Optional flags:
