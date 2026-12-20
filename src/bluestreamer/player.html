@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <title>bluestreamer — lucaone vinyl</title>
   <style>
     /* ============================================================
@@ -47,7 +48,7 @@
 
     .player {
       width: 100%;
-      max-width: 420px;
+      max-width: 440px;
       background: linear-gradient(180deg, rgba(35, 31, 27, 0.94), rgba(24, 21, 18, 0.96));
       border: 1px solid var(--border);
       border-radius: 24px;
@@ -55,15 +56,38 @@
       box-shadow:
         0 24px 60px rgba(0, 0, 0, 0.55),
         inset 0 1px 0 rgba(255, 255, 255, 0.05);
+      transition: max-width 0.2s ease;
     }
 
-    /* Header */
+    /* Responsive Deck Grid: stacked on mobile, horizontal hi-fi console on desktop */
+    .deck {
+      display: grid;
+      grid-template-columns: 1fr;
+      grid-template-areas:
+        "header"
+        "stage"
+        "panel";
+      gap: 0;
+    }
+
     .header {
+      grid-area: header;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
       margin-bottom: 18px;
+    }
+
+    .stage {
+      grid-area: stage;
+    }
+
+    .panel {
+      grid-area: panel;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
     }
 
     .brand {
@@ -716,7 +740,17 @@
       margin: 10px 0 5px;
     }
 
-    .nerd-section:first-of-type {
+    .nerd-sections {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 6px;
+    }
+
+    .nerd-sections.two-col {
+      grid-template-columns: 1fr;
+    }
+
+    .nerd-col:first-child .nerd-section {
       margin-top: 0;
     }
 
@@ -744,119 +778,266 @@
     .nerd-v.warn { color: #f0c078; }
     .nerd-v.bad { color: #ea8985; }
 
-    @media (max-width: 400px) {
-      .player { padding: 18px 16px 16px; border-radius: 20px; }
-      .arm { height: 142px; }
-      .arm-rod { height: 120px; }
-      .platter { transform: translateX(-6px); }
+    /* Wide horizontal desktop / landscape tablet layout */
+    @media (min-width: 820px) {
+      body {
+        padding: 36px 28px;
+      }
+
+      .player {
+        max-width: 920px;
+        padding: 28px 30px 22px;
+      }
+
+      .deck {
+        grid-template-columns: minmax(310px, 360px) minmax(0, 1fr);
+        grid-template-rows: auto 1fr;
+        grid-template-areas:
+          "stage header"
+          "stage panel";
+        column-gap: 30px;
+        row-gap: 6px;
+        align-items: stretch;
+      }
+
+      .header {
+        margin-bottom: 10px;
+        padding-bottom: 14px;
+        border-bottom: 1px solid var(--border);
+        align-self: start;
+      }
+
+      .title {
+        font-size: 1.45rem;
+      }
+
+      .subtitle {
+        font-size: 0.82rem;
+      }
+
+      .stage {
+        margin-bottom: 0;
+        aspect-ratio: 1 / 1;
+        align-self: center;
+      }
+
+      .platter {
+        width: min(296px, 82%);
+        transform: translateX(-10px);
+      }
+
+      .arm {
+        height: 178px;
+        top: 28px;
+        right: 26px;
+      }
+
+      .arm-rod {
+        height: 154px;
+      }
+
+      .panel {
+        justify-content: space-between;
+        padding-top: 8px;
+      }
+
+      .controls {
+        margin-bottom: 18px;
+      }
+
+      .play-btn {
+        width: 58px;
+        height: 58px;
+      }
+
+      .meter-box {
+        margin-bottom: 16px;
+        padding: 11px 14px 10px;
+      }
+
+      .stats {
+        margin-bottom: 16px;
+      }
+
+      .stat {
+        padding: 10px 12px;
+      }
+
+      .hint {
+        text-align: left;
+      }
+
+      .nerd-panel {
+        margin-top: 20px;
+        padding-top: 12px;
+      }
+
+      .nerd-body {
+        padding: 16px 18px;
+      }
+
+      .nerd-sections {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 24px;
+      }
+
+      .nerd-sections.two-col {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .nerd-col .nerd-section {
+        margin-top: 0;
+        margin-bottom: 7px;
+      }
+
+      .nerd-col + .nerd-col {
+        border-left: 1px solid var(--border);
+        padding-left: 22px;
+      }
+
+      .spark-svg {
+        height: 36px;
+      }
+    }
+
+    @media (min-width: 1140px) {
+      .player {
+        max-width: 980px;
+      }
+
+      .deck {
+        grid-template-columns: 380px minmax(0, 1fr);
+        column-gap: 36px;
+      }
+    }
+
+    @media (max-width: 420px) {
+      body { padding: 14px 10px; }
+      .player { padding: 18px 15px 16px; border-radius: 20px; }
+      .stage { padding: 14px; }
+      .platter { width: min(220px, 76%); transform: translateX(-6px); }
+      .tonearm-assembly { top: 12px; right: 14px; }
+      .pivot { width: 38px; height: 38px; }
+      .arm { height: 138px; top: 22px; right: 20px; }
+      .arm-rod { height: 116px; }
+      .stats { gap: 6px; }
+      .stat { padding: 7px 6px; }
+      .stat-value { font-size: 0.74rem; }
     }
   </style>
 </head>
 <body>
   <main class="player" id="player">
-    <header class="header">
-      <div class="brand">
-        <!-- Personalize your turntable title & subtitle here -->
-        <h1 class="title" id="uiTitle">Turntable</h1>
-        <p class="subtitle" id="uiSubtitle">bluestreamer</p>
-      </div>
-      <div class="status-pill" id="statusPill">
-        <span class="status-dot"></span>
-        <span id="statusText">Ready</span>
-      </div>
-    </header>
+    <div class="deck">
+      <header class="header">
+        <div class="brand">
+          <!-- Personalize your turntable title & subtitle here -->
+          <h1 class="title" id="uiTitle">Turntable</h1>
+          <p class="subtitle" id="uiSubtitle">bluestreamer</p>
+        </div>
+        <div class="status-pill" id="statusPill">
+          <span class="status-dot"></span>
+          <span id="statusText">Ready</span>
+        </div>
+      </header>
 
-    <section class="stage" aria-label="Vinyl turntable">
-      <div class="platter">
-        <div class="vinyl">
-          <div class="label">
-            <!-- Personalize the center record label here -->
-            <span class="label-top" id="uiLabelTop">Side A</span>
-            <span class="label-bottom" id="uiLabelBottom">VINYL</span>
+      <section class="stage" aria-label="Vinyl turntable">
+        <div class="platter">
+          <div class="vinyl">
+            <div class="label">
+              <!-- Personalize the center record label here -->
+              <span class="label-top" id="uiLabelTop">Side A</span>
+              <span class="label-bottom" id="uiLabelBottom">VINYL</span>
+            </div>
+            <div class="spindle"></div>
           </div>
-          <div class="spindle"></div>
+        </div>
+
+        <div class="tonearm-assembly" aria-hidden="true">
+          <div class="pivot"></div>
+          <div class="arm">
+            <div class="arm-rod"></div>
+            <div class="headshell"></div>
+          </div>
+        </div>
+      </section>
+
+      <div class="panel">
+        <div>
+          <section class="controls" aria-label="Playback controls">
+            <button class="play-btn" id="playBtn" type="button" aria-label="Play stream">
+              <svg id="playIcon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M8 5.5v13l10.5-6.5z"/>
+              </svg>
+            </button>
+
+            <div class="volume-group">
+              <button class="icon-btn" id="muteBtn" type="button" aria-label="Toggle mute">
+                <svg id="volIcon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M11 5L6 9H3v6h3l5 4z"/>
+                  <path d="M15.5 8.5a5 5 0 0 1 0 7"/>
+                  <path d="M18.8 5.8a9 9 0 0 1 0 12.4"/>
+                </svg>
+              </button>
+              <input
+                class="volume-slider"
+                id="volumeSlider"
+                type="range"
+                min="0"
+                max="1"
+                step="0.01"
+                value="0.9"
+                aria-label="Volume"
+              >
+              <span class="volume-pct" id="volumePct">90%</span>
+            </div>
+          </section>
+
+          <div class="reconnect-bar" id="reconnectBar">
+            <span id="reconnectMsg">Turntable disconnected</span>
+            <button class="reconnect-btn" id="reconnectBtn" type="button">Reconnect</button>
+          </div>
+
+          <section class="meter-box" aria-label="Live audio level">
+            <div class="meter-head">
+              <span class="meter-title">Signal level</span>
+              <span class="meter-readout" id="meterReadout">&mdash; dBFS</span>
+            </div>
+            <div class="meter-row">
+              <span class="meter-ch">L</span>
+              <div class="meter-track"><div class="meter-fill" id="meterL"></div></div>
+            </div>
+            <div class="meter-row">
+              <span class="meter-ch">R</span>
+              <div class="meter-track"><div class="meter-fill" id="meterR"></div></div>
+            </div>
+          </section>
+
+          <section class="stats" aria-label="Stream info">
+            <div class="stat">
+              <div class="stat-label">Format</div>
+              <div class="stat-value" id="statFormat">MP3 &mdash;</div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Listeners</div>
+              <div class="stat-value" id="statListeners">&mdash;</div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Uptime</div>
+              <div class="stat-value" id="statUptime">&mdash;</div>
+            </div>
+          </section>
+        </div>
+
+        <div>
+          <footer class="footer">
+            <span class="source-text" id="sourceText" title="PipeWire source node">Connecting&hellip;</span>
+            <button class="copy-btn" id="copyBtn" type="button">Copy stream URL</button>
+          </footer>
+          <p class="hint">Space to play / pause &middot; M to mute</p>
         </div>
       </div>
-
-      <div class="tonearm-assembly" aria-hidden="true">
-        <div class="pivot"></div>
-        <div class="arm">
-          <div class="arm-rod"></div>
-          <div class="headshell"></div>
-        </div>
-      </div>
-    </section>
-
-    <section class="controls" aria-label="Playback controls">
-      <button class="play-btn" id="playBtn" type="button" aria-label="Play stream">
-        <svg id="playIcon" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M8 5.5v13l10.5-6.5z"/>
-        </svg>
-      </button>
-
-      <div class="volume-group">
-        <button class="icon-btn" id="muteBtn" type="button" aria-label="Toggle mute">
-          <svg id="volIcon" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M11 5L6 9H3v6h3l5 4z"/>
-            <path d="M15.5 8.5a5 5 0 0 1 0 7"/>
-            <path d="M18.8 5.8a9 9 0 0 1 0 12.4"/>
-          </svg>
-        </button>
-        <input
-          class="volume-slider"
-          id="volumeSlider"
-          type="range"
-          min="0"
-          max="1"
-          step="0.01"
-          value="0.9"
-          aria-label="Volume"
-        >
-        <span class="volume-pct" id="volumePct">90%</span>
-      </div>
-    </section>
-
-    <div class="reconnect-bar" id="reconnectBar">
-      <span id="reconnectMsg">Turntable disconnected</span>
-      <button class="reconnect-btn" id="reconnectBtn" type="button">Reconnect</button>
     </div>
-
-    <section class="meter-box" aria-label="Live audio level">
-      <div class="meter-head">
-        <span class="meter-title">Signal level</span>
-        <span class="meter-readout" id="meterReadout">&mdash; dBFS</span>
-      </div>
-      <div class="meter-row">
-        <span class="meter-ch">L</span>
-        <div class="meter-track"><div class="meter-fill" id="meterL"></div></div>
-      </div>
-      <div class="meter-row">
-        <span class="meter-ch">R</span>
-        <div class="meter-track"><div class="meter-fill" id="meterR"></div></div>
-      </div>
-    </section>
-
-    <section class="stats" aria-label="Stream info">
-      <div class="stat">
-        <div class="stat-label">Format</div>
-        <div class="stat-value" id="statFormat">MP3 &mdash;</div>
-      </div>
-      <div class="stat">
-        <div class="stat-label">Listeners</div>
-        <div class="stat-value" id="statListeners">&mdash;</div>
-      </div>
-      <div class="stat">
-        <div class="stat-label">Uptime</div>
-        <div class="stat-value" id="statUptime">&mdash;</div>
-      </div>
-    </section>
-
-    <footer class="footer">
-      <span class="source-text" id="sourceText" title="PipeWire source node">Connecting&hellip;</span>
-      <button class="copy-btn" id="copyBtn" type="button">Copy stream URL</button>
-    </footer>
-
-    <p class="hint">Space to play / pause &middot; M to mute</p>
 
     <details class="nerd-panel" id="nerdPanel">
       <summary class="nerd-toggle">
@@ -877,33 +1058,75 @@
           </svg>
         </div>
 
-        <div class="nerd-section">Stream</div>
-        <div class="nerd-grid">
-          <span class="nerd-k">Encoding</span><span class="nerd-v" id="nEncoding">&mdash;</span>
-          <span class="nerd-k">Data sent</span><span class="nerd-v" id="nBytes">&mdash;</span>
-          <span class="nerd-k">Chunks</span><span class="nerd-v" id="nChunks">&mdash;</span>
-          <span class="nerd-k">Dropped</span><span class="nerd-v" id="nDropped">&mdash;</span>
-          <span class="nerd-k">Last frame</span><span class="nerd-v" id="nLastChunk">&mdash;</span>
-          <span class="nerd-k">Listeners</span><span class="nerd-v" id="nListeners">&mdash;</span>
-          <span class="nerd-k">Level (L/R)</span><span class="nerd-v" id="nLevels">&mdash;</span>
-          <span class="nerd-k">Host</span><span class="nerd-v" id="nHost">&mdash;</span>
-        </div>
+        <div class="nerd-sections">
+          <div class="nerd-col">
+            <div class="nerd-section">Stream</div>
+            <div class="nerd-grid">
+              <span class="nerd-k">Encoding</span><span class="nerd-v" id="nEncoding">&mdash;</span>
+              <span class="nerd-k">Data sent</span><span class="nerd-v" id="nBytes">&mdash;</span>
+              <span class="nerd-k">Chunks</span><span class="nerd-v" id="nChunks">&mdash;</span>
+              <span class="nerd-k">Dropped</span><span class="nerd-v" id="nDropped">&mdash;</span>
+              <span class="nerd-k">Last frame</span><span class="nerd-v" id="nLastChunk">&mdash;</span>
+              <span class="nerd-k">Listeners</span><span class="nerd-v" id="nListeners">&mdash;</span>
+              <span class="nerd-k">Level (L/R)</span><span class="nerd-v" id="nLevels">&mdash;</span>
+              <span class="nerd-k">Host</span><span class="nerd-v" id="nHost">&mdash;</span>
+            </div>
+          </div>
 
-        <div class="nerd-section">Bluetooth</div>
-        <div class="nerd-grid">
-          <span class="nerd-k">Device</span><span class="nerd-v" id="nBtName">&mdash;</span>
-          <span class="nerd-k">MAC</span><span class="nerd-v" id="nBtMac">&mdash;</span>
-          <span class="nerd-k">Codec</span><span class="nerd-v" id="nBtCodec">&mdash;</span>
-          <span class="nerd-k">Link</span><span class="nerd-v" id="nBtConn">&mdash;</span>
-          <span class="nerd-k">RSSI</span><span class="nerd-v" id="nBtRssi">&mdash;</span>
-        </div>
+          <div class="nerd-col">
+            <div class="nerd-section">Bluetooth</div>
+            <div class="nerd-grid">
+              <span class="nerd-k">Device</span><span class="nerd-v" id="nBtName">&mdash;</span>
+              <span class="nerd-k">MAC</span><span class="nerd-v" id="nBtMac">&mdash;</span>
+              <span class="nerd-k">Codec</span><span class="nerd-v" id="nBtCodec">&mdash;</span>
+              <span class="nerd-k">Link</span><span class="nerd-v" id="nBtConn">&mdash;</span>
+              <span class="nerd-k">RSSI</span><span class="nerd-v" id="nBtRssi">&mdash;</span>
+            </div>
+          </div>
 
-        <div class="nerd-section">Browser</div>
-        <div class="nerd-grid">
-          <span class="nerd-k">Buffer ahead</span><span class="nerd-v" id="nBuffer">&mdash;</span>
-          <span class="nerd-k">Playtime</span><span class="nerd-v" id="nPlaytime">&mdash;</span>
-          <span class="nerd-k">Ready state</span><span class="nerd-v" id="nReadyState">&mdash;</span>
-          <span class="nerd-k">Status feed</span><span class="nerd-v" id="nRtt">&mdash;</span>
+          <div class="nerd-col">
+            <div class="nerd-section">Browser</div>
+            <div class="nerd-grid">
+              <span class="nerd-k">Buffer ahead</span><span class="nerd-v" id="nBuffer">&mdash;</span>
+              <span class="nerd-k">Playtime</span><span class="nerd-v" id="nPlaytime">&mdash;</span>
+              <span class="nerd-k">Ready state</span><span class="nerd-v" id="nReadyState">&mdash;</span>
+              <span class="nerd-k">Status feed</span><span class="nerd-v" id="nRtt">&mdash;</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </details>
+
+    <details class="nerd-panel" id="serverPanel">
+      <summary class="nerd-toggle">
+        <span>Server &amp; runtime</span>
+        <svg class="nerd-chevron" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M6 9l6 6 6-6"/>
+        </svg>
+      </summary>
+      <div class="nerd-body">
+        <div class="nerd-sections two-col">
+          <div class="nerd-col">
+            <div class="nerd-section">Host &amp; Runtime</div>
+            <div class="nerd-grid">
+              <span class="nerd-k">Hostname</span><span class="nerd-v" id="sHostname">&mdash;</span>
+              <span class="nerd-k">OS</span><span class="nerd-v" id="sOs">&mdash;</span>
+              <span class="nerd-k">Arch / CPUs</span><span class="nerd-v" id="sCpu">&mdash;</span>
+              <span class="nerd-k">Python</span><span class="nerd-v" id="sPython">&mdash;</span>
+              <span class="nerd-k">PyAV</span><span class="nerd-v" id="sPyav">&mdash;</span>
+            </div>
+          </div>
+
+          <div class="nerd-col">
+            <div class="nerd-section">Process &amp; Pipeline</div>
+            <div class="nerd-grid">
+              <span class="nerd-k">PID</span><span class="nerd-v" id="sPid">&mdash;</span>
+              <span class="nerd-k">Memory (RSS)</span><span class="nerd-v" id="sRss">&mdash;</span>
+              <span class="nerd-k">Load (1/5/15m)</span><span class="nerd-v" id="sLoad">&mdash;</span>
+              <span class="nerd-k">Sessions served</span><span class="nerd-v" id="sSessions">&mdash;</span>
+              <span class="nerd-k">Capture restarts</span><span class="nerd-v" id="sRestarts">&mdash;</span>
+            </div>
+          </div>
         </div>
       </div>
     </details>
@@ -958,6 +1181,16 @@
       const nPlaytime = document.getElementById("nPlaytime");
       const nReadyState = document.getElementById("nReadyState");
       const nRtt = document.getElementById("nRtt");
+      const sHostname = document.getElementById("sHostname");
+      const sOs = document.getElementById("sOs");
+      const sCpu = document.getElementById("sCpu");
+      const sPython = document.getElementById("sPython");
+      const sPyav = document.getElementById("sPyav");
+      const sPid = document.getElementById("sPid");
+      const sRss = document.getElementById("sRss");
+      const sLoad = document.getElementById("sLoad");
+      const sSessions = document.getElementById("sSessions");
+      const sRestarts = document.getElementById("sRestarts");
       const kbpsHistory = [];
       const MAX_POINTS = 30;
       const READY_STATES = ["HAVE_NOTHING", "HAVE_METADATA", "HAVE_CURRENT_DATA", "HAVE_FUTURE_DATA", "HAVE_ENOUGH_DATA"];
@@ -1301,6 +1534,28 @@
 
         if (feedLabel) setBadge(nRtt, feedLabel, feedCls || "");
         updateBrowserStats();
+
+        // Server & runtime stats
+        const srv = data.server;
+        if (srv && typeof srv === "object") {
+          sHostname.textContent = srv.hostname || "—";
+          sOs.textContent = srv.os || "—";
+          sCpu.textContent = srv.arch ? `${srv.arch}${srv.cpus ? ` · ${srv.cpus} cores` : ""}` : "—";
+          sPython.textContent = srv.python || "—";
+          sPyav.textContent = srv.pyav || "—";
+          sPid.textContent = typeof srv.pid === "number" ? String(srv.pid) : "—";
+          sRss.textContent = typeof srv.rss_mb === "number" ? `${srv.rss_mb.toFixed(1)} MB` : "—";
+          if (Array.isArray(srv.load) && srv.load.length === 3) {
+            const load1 = srv.load[0];
+            const lCls = srv.cpus && load1 > srv.cpus ? "warn" : "";
+            setBadge(sLoad, srv.load.map((n) => n.toFixed(2)).join(" / "), lCls);
+          } else {
+            setBadge(sLoad, "—", "");
+          }
+          sSessions.textContent = typeof data.total_sessions === "number" ? data.total_sessions.toLocaleString() : "—";
+          const restarts = typeof srv.capture_restarts === "number" ? srv.capture_restarts : 0;
+          setBadge(sRestarts, String(restarts), restarts > 0 ? "warn" : "ok");
+        }
 
         if (!data.active && audio.paused) {
           setStatus("offline", "No audio");

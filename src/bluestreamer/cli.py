@@ -10,8 +10,10 @@ import importlib.resources
 import json
 import math
 import os
+import platform
 import queue
 import re
+import resource
 import shutil
 import signal
 import socket
@@ -22,6 +24,8 @@ import time
 import tomllib
 from pathlib import Path
 from typing import Any, Sequence
+
+import av
 
 from . import bluez
 from .encoder import Mp3Encoder
@@ -340,6 +344,62 @@ def cmd_connect(args: argparse.Namespace) -> int:
     return 0
 
 
+def _read_os_name() -> str:
+    os_release = Path("/etc/os-release")
+    if os_release.is_file():
+        try:
+            for line in os_release.read_text(encoding="utf-8").splitlines():
+                if line.startswith("PRETTY_NAME="):
+                    return line.split("=", 1)[1].strip().strip('"')
+        except OSError:
+            pass
+    return f"{platform.system()} {platform.release()}"
+
+
+def _read_rss_mb() -> float | None:
+    proc_status = Path("/proc/self/status")
+    if proc_status.is_file():
+        try:
+            for line in proc_status.read_text(encoding="utf-8").splitlines():
+                if line.startswith("VmRSS:"):
+                    kb = int(line.split()[1])
+                    return round(kb / 1024.0, 1)
+        except (OSError, ValueError, IndexError):
+            pass
+    try:
+        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        # macOS reports bytes; Linux reports kilobytes
+        divisor = 1024.0 * 1024.0 if sys.platform == "darwin" else 1024.0
+        return round(rss / divisor, 1)
+    except OSError:
+        return None
+
+
+_STATIC_SERVER_INFO: dict[str, object] = {
+    "hostname": socket.gethostname(),
+    "os": _read_os_name(),
+    "arch": platform.machine(),
+    "python": platform.python_version(),
+    "pyav": av.__version__,
+    "pid": os.getpid(),
+    "cpus": os.cpu_count(),
+}
+
+
+def get_server_stats(capture_restarts: int) -> dict[str, object]:
+    load: list[float] | None = None
+    try:
+        load = [round(x, 2) for x in os.getloadavg()]
+    except OSError:
+        pass
+    return {
+        **_STATIC_SERVER_INFO,
+        "rss_mb": _read_rss_mb(),
+        "load": load,
+        "capture_restarts": capture_restarts,
+    }
+
+
 def _to_dbfs(value: float) -> float:
     """Convert a linear amplitude (0..32768) to dBFS, floored at -60.0."""
     if value <= 0.0:
@@ -390,6 +450,7 @@ class _AudioBroadcaster:
         self._chunks_total = 0
         self._dropped_chunks = 0
         self._peak_listeners = 0
+        self._total_sessions = 0
         self._prev_bytes = 0
         self._prev_rate_at = self._started_at
         self._live_kbps = 0.0
@@ -420,6 +481,7 @@ class _AudioBroadcaster:
                 q.put_nowait(None)
             else:
                 self._clients.append(q)
+                self._total_sessions += 1
                 if len(self._clients) > self._peak_listeners:
                     self._peak_listeners = len(self._clients)
         return q
@@ -474,6 +536,7 @@ class _AudioBroadcaster:
                 "active": active,
                 "listeners": len(self._clients),
                 "peak_listeners": self._peak_listeners,
+                "total_sessions": self._total_sessions,
                 "uptime": int(now - self._started_at),
                 "bytes": self._bytes_total,
                 "chunks": self._chunks_total,
@@ -540,6 +603,11 @@ class _BluetoothStatsCache:
 def _player_html() -> bytes:
     """Load the customizable player HTML from `src/bluestreamer/player.html`."""
     return importlib.resources.files("bluestreamer").joinpath("player.html").read_bytes()
+
+
+def _favicon_svg() -> bytes:
+    """Load the vinyl SVG favicon from `src/bluestreamer/favicon.svg`."""
+    return importlib.resources.files("bluestreamer").joinpath("favicon.svg").read_bytes()
 
 
 def _detect_bluez_source(*, exit_on_error: bool = True) -> str | None:
@@ -626,6 +694,7 @@ def _make_stream_handler(
                 "channels": DEFAULT_CHANNELS,
                 "host": display_host,
                 "ui": ui_cfg,
+                "server": get_server_stats(int(state.get("capture_restarts") or 0)),
             }
         )
         payload.update(bt_stats.get())
@@ -664,6 +733,16 @@ def _make_stream_handler(
                 self.send_header("Content-Length", str(len(page)))
                 self.end_headers()
                 self.wfile.write(page)
+                return
+
+            if path in ("/favicon.svg", "/favicon.ico"):
+                icon = _favicon_svg()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/svg+xml")
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.send_header("Content-Length", str(len(icon)))
+                self.end_headers()
+                self.wfile.write(icon)
                 return
 
             if path == "/status":
@@ -741,7 +820,8 @@ def cmd_stream(args: argparse.Namespace) -> int:
 
     broadcaster = _AudioBroadcaster()
     bt_stats = _BluetoothStatsCache(initial_source)
-    state: dict[str, str | None] = {"source": initial_source}
+    state: dict[str, Any] = {"source": initial_source, "capture_restarts": 0}
+    has_captured_once = False
 
     stop_event = threading.Event()
     active_proc_lock = threading.Lock()
@@ -792,6 +872,9 @@ def cmd_stream(args: argparse.Namespace) -> int:
                     continue
 
             announced_wait = False
+            if has_captured_once:
+                state["capture_restarts"] = int(state.get("capture_restarts") or 0) + 1
+            has_captured_once = True
             state["source"] = src
             bt_stats.set_source(src)
             print(f"Capturing {src} via PyAV (MP3 {bitrate}, {rate} Hz)")
