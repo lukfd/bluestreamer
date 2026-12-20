@@ -3,7 +3,7 @@ name = "bluestreamer"
 version = "0.1.0"
 description = "Receive Bluetooth audio from a vinyl turntable and stream it."
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.14"
 dependencies = []
 
 [project.scripts]

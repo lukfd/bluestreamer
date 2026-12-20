@@ -1,6 +1,6 @@
 # bluestreamer
 
-Python CLI project managed with `uv` (`>=3.12`, stdlib-only currently) to receive Bluetooth audio from a vinyl turntable and stream it. See `findings.md` for full research notes.
+Python CLI project managed with `uv` (`>=3.14`, stdlib-only currently) to receive Bluetooth audio from a vinyl turntable and stream it. See `findings.md` for full research notes.
 
 ## Hardware
 

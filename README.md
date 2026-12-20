@@ -1,6 +1,6 @@
 # bluestreamer
 
-Python CLI (`>=3.12`, stdlib-only, managed with `uv`) to configure a Linux host (`lucaone`) as a Bluetooth A2DP Audio Sink for receiving vinyl turntable audio. See [findings.md](findings.md) for research notes.
+Python CLI (`>=3.14`, stdlib-only, managed with `uv`) to configure a Linux host (`lucaone`) as a Bluetooth A2DP Audio Sink for receiving vinyl turntable audio. See [findings.md](findings.md) for research notes.
 
 ## 1. Preflight check on `lucaone`
 
