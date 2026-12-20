@@ -107,6 +107,7 @@ If SBC compression or Bluetooth pairing quirks become frustrating, the turntable
 - **Audio:** PipeWire `1.0.5` + WirePlumber `0.4.17` + `libspa-0.2-bluetooth`; `card0` Intel PCH HDA (`ALC3239 Analog`, Front Headphone 3.5 mm), `card1` HDMI/DP.
 - **Turntable:** advertises as **`ITTB401`**, MAC **`00:00:00:98:77:69`**, `Modalias: bluetooth:v05D6p000Ad0240`, PipeWire node **`bluez_input.00_00_00_98_77_69.2`**.
 - **Working pipeline (live-verified):** `ITTB401` (`00:00:00:98:77:69`, SBC) → BlueZ A2DP Sink → PipeWire (`bluez_input.00_00_00_98_77_69.2`) → both `ALC3239 Analog` (3.5 mm jack) and `pw-record` (raw `s16le`) → PyAV (`av` `libmp3lame`, in-process MP3) → `ThreadingHTTPServer` on **`http://lucaone.local:8099/`** (`/stream.mp3`). Avoid port `8080` (forwarded on router).
+- **Samsung TV (Tizen):** use **`http://192.168.1.2:8099/`** (or `/stream.mp3`) since Tizen often fails to resolve `.local` mDNS hostnames. The UI uses a separate `player.css` with older-Chromium fallbacks, D-pad `:focus` outlines, a `>= 1400px` TV layout, and a **Fireplace** toggle button on the stage.
 - **Install path:** cloned at `~/git/bluestreamer`, installed editable via `uv tool install --editable .`, managed by `~/.config/systemd/user/bluestreamer.service` running `bluestreamer stream --wait`.
 
 ### Gotchas applied by `setup.sh`

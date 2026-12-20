@@ -158,7 +158,7 @@ label_top = "Side A"
 label_bottom = "VINYL"
 ```
 
-To customize colors, layout, or markup, edit [src/bluestreamer/player.html](src/bluestreamer/player.html) and refresh your browser (no restart needed).
+To customize colors, layout, or markup, edit [src/bluestreamer/player.html](src/bluestreamer/player.html) or [src/bluestreamer/player.css](src/bluestreamer/player.css) and refresh your browser (no restart needed).
 
 ## 5. Usage
 
@@ -216,7 +216,9 @@ bluestreamer stream --wait   # stay running when turntable disconnects
 bluestreamer stream --no-wait
 ```
 
-Then open **`http://<host>.local:8099/`** in Safari or Chrome — includes a live **5 Hz SSE-pushed** stereo L/R **dBFS level meter** (`GET /events`, dropping to 1 Hz while asleep; `GET /status` also available for scripts), macOS `MediaSession` controls (Control Center / keyboard media keys), a **Sleep / Wake** button (`POST /sleep`, `POST /wake`) to pause `pw-record` and MP3 encoding manually (plus automatic idle sleep after `20s` with no listeners), a **Reconnect** button (`POST /reconnect`) when disconnected, and a collapsible **Stats & details** drawer (bitrate sparkline, stream counters, Bluetooth link/codec/RSSI, and browser buffer stats) — or open `/stream.mp3` directly in any audio player. Defaults to port **`8099`**.
+Then open **`http://<host>.local:8099/`** in Safari or Chrome — includes a live **5 Hz SSE-pushed** stereo L/R **dBFS level meter** (`GET /events`, dropping to 1 Hz while asleep; `GET /status` also available for scripts), macOS `MediaSession` controls (Control Center / keyboard media keys), a **Fireplace** toggle button on the stage, a **Sleep / Wake** button (`POST /sleep`, `POST /wake`) to pause `pw-record` and MP3 encoding manually (plus automatic idle sleep after `20s` with no listeners), a **Reconnect** button (`POST /reconnect`) when disconnected, and a collapsible **Stats & details** drawer (bitrate sparkline, stream counters, Bluetooth link/codec/RSSI, and browser buffer stats) — or open `/stream.mp3` directly in any audio player. Defaults to port **`8099`**.
+
+> **Smart TVs (e.g., Samsung / Tizen):** use the server's LAN IP (`http://<server-ip>:8099/` or `/stream.mp3`) if `.local` mDNS hostnames don't resolve, and press Play manually if the TV browser blocks autoplay. [player.css](src/bluestreamer/player.css) and [player.html](src/bluestreamer/player.html) include older-Chromium fallbacks, D-pad `:focus` outlines, and a large-screen layout for TVs.
 
 ```bash
 # Optional flags:
