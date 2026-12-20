@@ -244,6 +244,37 @@ else
     fi
 fi
 
+hdr "bluestreamer Config & Service"
+cfg_file="${BLUESTREAMER_CONFIG:-$HOME/.config/bluestreamer/config.toml}"
+if [[ -f "$cfg_file" ]]; then
+    ok "Config found ($cfg_file)"
+else
+    warn "Config not found at $cfg_file (using built-in defaults)"
+    hint "Run ./setup.sh or copy config.example.toml to $cfg_file"
+fi
+
+unit_file="$HOME/.config/systemd/user/bluestreamer.service"
+if [[ -f "$unit_file" ]]; then
+    ok "User unit found ($unit_file)"
+    if command -v systemctl >/dev/null 2>&1; then
+        if systemctl --user is-enabled --quiet bluestreamer.service 2>/dev/null; then
+            ok "bluestreamer.service is enabled"
+        else
+            warn "bluestreamer.service is not enabled"
+            hint "systemctl --user enable --now bluestreamer.service"
+        fi
+        if systemctl --user is-active --quiet bluestreamer.service 2>/dev/null; then
+            ok "bluestreamer.service is active"
+        else
+            warn "bluestreamer.service is not active"
+            hint "systemctl --user start bluestreamer.service"
+        fi
+    fi
+else
+    warn "bluestreamer.service not installed yet"
+    hint "Run ./setup.sh to install and enable the background streaming service"
+fi
+
 hdr "Playback & Streaming Tools"
 for cmd in wpctl pw-play pw-record ffmpeg pactl; do
     if p="$(command -v "$cmd" 2>/dev/null)"; then

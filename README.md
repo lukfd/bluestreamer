@@ -28,6 +28,10 @@ Run [setup.sh](setup.sh) as your normal user (it invokes `sudo` only for system-
 # Skip adding luca to the 'audio' group (only needed for local 3.5 mm playback):
 ./setup.sh --skip-audio-group
 
+# Skip uv editable install or systemd --user streaming service:
+./setup.sh --skip-install
+./setup.sh --skip-service
+
 # Switch Bluetooth device class back to Desktop workstation (leaves Linger,
 # WirePlumber override, FastConnectable, and 'audio' group unchanged):
 ./setup.sh --reset
@@ -90,7 +94,7 @@ If you added `luca` to the `audio` group, restart your user session (`sudo login
 
 ## 3. Install on `lucaone` with `uv`
 
-From your local clone on `lucaone`:
+`./setup.sh` runs this automatically unless `--skip-install` is passed. To install manually from your local clone on `lucaone`:
 
 ```bash
 cd ~/git/bluestreamer
@@ -101,7 +105,17 @@ Using `--editable` means `git pull` updates the installed `bluestreamer` command
 
 Alternatively, skip global install and run directly from the repo with `uv run bluestreamer ...`.
 
-## 4. Usage
+## 4. Configuration (`~/.config/bluestreamer/config.toml`)
+
+`./setup.sh` copies [config.example.toml](config.example.toml) to `~/.config/bluestreamer/config.toml` if it doesn't exist (never overwriting edits). All values are optional, and CLI flags always override the file (pass `--config PATH` or set `BLUESTREAMER_CONFIG` to use a different path):
+
+- **`[device]`**: preferred paired device `name`, optional `mac`, and expected Bluetooth `class`.
+- **`[stream]`**: `host`, `port` (default `8099`), `bitrate`, `rate`, `wait` (keep server up & auto-attach), and optional `source`.
+- **`[ui]`**: player page `title`, `subtitle`, `label_top`, and `label_bottom` (reflected live via `/status`).
+
+To customize colors, layout, or markup, edit [src/bluestreamer/player.html](src/bluestreamer/player.html) and refresh your browser (no restart needed).
+
+## 5. Usage
 
 ### First-time pairing
 
@@ -129,7 +143,7 @@ bluetoothctl trust 00:00:00:98:77:69
 ### Reconnecting later
 
 ```bash
-# Auto-selects the only paired device (or ITTB401 if multiple devices are paired)
+# Auto-selects the only paired device (or [device].name in config.toml if multiple are paired)
 bluestreamer connect
 
 # Or specify a MAC / name substring (and optionally --trust)
@@ -139,13 +153,26 @@ bluestreamer connect --name ITTB401
 
 ### Streaming over LAN to your Mac (browser / HTTP MP3)
 
-Requires `ffmpeg` and `pw-record` on `lucaone`:
+`./setup.sh` installs and enables `~/.config/systemd/user/bluestreamer.service` running `bluestreamer stream --wait`, so **`http://lucaone.local:8099/`** stays up in the background and automatically attaches whenever the turntable connects:
 
 ```bash
-bluestreamer stream
+systemctl --user status bluestreamer
+systemctl --user restart bluestreamer
+systemctl --user stop bluestreamer
+journalctl --user -u bluestreamer -f
 ```
 
-Then open **`http://lucaone.local:8099/`** in Safari or Chrome (or use `/stream.mp3` directly in any audio player). Defaults to port **`8099`** to avoid `8080`, which is forwarded on the router.
+*(If a manual `bluestreamer stream` is already running on port `8099`, stop it with `pkill -f "bluestreamer stream"` before starting the service.)*
+
+To run it directly in the foreground (requires `ffmpeg` and `pw-record` on `lucaone`):
+
+```bash
+bluestreamer stream          # uses config.toml (wait = true by default)
+bluestreamer stream --wait   # stay running when turntable disconnects
+bluestreamer stream --no-wait
+```
+
+Then open **`http://lucaone.local:8099/`** in Safari or Chrome (click **Stats & details** for live bitrate sparkline, stream counters, Bluetooth link/RSSI, and browser buffer stats), or open `/stream.mp3` directly in any audio player. Defaults to port **`8099`** to avoid `8080`, which is forwarded on the router.
 
 ```bash
 # Optional flags:

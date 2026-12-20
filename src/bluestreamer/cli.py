@@ -17,9 +17,11 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 
+DEFAULT_CONFIG_PATH = Path.home() / ".config" / "bluestreamer" / "config.toml"
 DEFAULT_CLASS = "0x240414"  # Audio/Video — Loudspeaker
 DEVICE_CLASS_MASK = 0x001FFF  # Major + Minor device class bits (ignores dynamic service bits)
 DEFAULT_MAIN_CONF = Path("/etc/bluetooth/main.conf")
@@ -28,6 +30,26 @@ DEFAULT_STREAM_PORT = 8099  # Avoid 8080 (forwarded on router)
 DEFAULT_STREAM_BITRATE = "192k"
 DEFAULT_SAMPLE_RATE = 44100
 DEFAULT_CHANNELS = 2
+WAIT_POLL_SECONDS = 2.0
+
+
+def load_config(path: Path | None = None) -> dict[str, dict[str, Any]]:
+    """Load optional TOML config from ~/.config/bluestreamer/config.toml (or BLUESTREAMER_CONFIG)."""
+    env_path = os.environ.get("BLUESTREAMER_CONFIG")
+    cfg_path = path or (Path(env_path).expanduser() if env_path else DEFAULT_CONFIG_PATH)
+    if not cfg_path.is_file():
+        return {}
+    try:
+        with cfg_path.open("rb") as fh:
+            raw = tomllib.load(fh)
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        print(f"Warning: could not read config {cfg_path}: {exc}", file=sys.stderr)
+        return {}
+    return {k: v for k, v in raw.items() if isinstance(v, dict)}
+
+
+def _cfg_get(cfg: dict[str, dict[str, Any]], section: str, key: str, default: Any = None) -> Any:
+    return cfg.get(section, {}).get(key, default)
 
 CLASS_LINE_RE = re.compile(r"^\s*Class:\s*(0x[0-9a-fA-F]+)", re.MULTILINE)
 DEVICE_LINE_RE = re.compile(r"^\s*Device\s+([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})\s+(.*)$")
@@ -377,6 +399,7 @@ def resolve_connect_target(
     *,
     mac: str | None = None,
     name_filter: str | None = None,
+    preferred_name: str | None = None,
 ) -> tuple[str, str | None] | None:
     """Resolve which Bluetooth device to connect to."""
     if mac:
@@ -394,18 +417,27 @@ def resolve_connect_target(
     if len(devices) == 1:
         return devices[0]
 
-    # Prefer the known turntable name if multiple devices are paired
-    ittb = [(m, n) for m, n in devices if "ittb401" in n.lower()]
-    if len(ittb) == 1:
-        return ittb[0]
+    if preferred_name:
+        needle = preferred_name.lower()
+        matches = [(m, n) for m, n in devices if needle in n.lower()]
+        if len(matches) == 1:
+            return matches[0]
     return None
 
 
 def cmd_connect(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
     paired_out = run_bluetoothctl("devices", "Paired", capture=True).stdout
     devices = parse_devices(paired_out)
 
-    target = resolve_connect_target(devices, mac=args.mac, name_filter=args.name)
+    mac_arg = args.mac or _cfg_get(cfg, "device", "mac")
+    preferred_name = _cfg_get(cfg, "device", "name")
+    target = resolve_connect_target(
+        devices,
+        mac=mac_arg,
+        name_filter=args.name,
+        preferred_name=str(preferred_name) if preferred_name else None,
+    )
     if target is None:
         if not devices:
             print("No paired devices found. Pair first with: bluestreamer sink", file=sys.stderr)
@@ -418,7 +450,7 @@ def cmd_connect(args: argparse.Namespace) -> int:
                 for m, n in matches:
                     print(f"  {m}  {n}", file=sys.stderr)
         else:
-            print("Multiple paired devices found; specify a MAC or --name:", file=sys.stderr)
+            print("Multiple paired devices found; specify a MAC, --name, or [device] in config.toml:", file=sys.stderr)
             for m, n in devices:
                 print(f"  {m}  {n}", file=sys.stderr)
         return 1
@@ -446,6 +478,12 @@ class _AudioBroadcaster:
         self._started_at = time.monotonic()
         self._last_chunk_at: float | None = None
         self._bytes_total = 0
+        self._chunks_total = 0
+        self._dropped_chunks = 0
+        self._peak_listeners = 0
+        self._prev_bytes = 0
+        self._prev_rate_at = self._started_at
+        self._live_kbps = 0.0
 
     def subscribe(self) -> queue.Queue[bytes | None]:
         q: queue.Queue[bytes | None] = queue.Queue(maxsize=64)
@@ -454,6 +492,8 @@ class _AudioBroadcaster:
                 q.put_nowait(None)
             else:
                 self._clients.append(q)
+                if len(self._clients) > self._peak_listeners:
+                    self._peak_listeners = len(self._clients)
         return q
 
     def unsubscribe(self, q: queue.Queue[bytes | None]) -> None:
@@ -466,12 +506,14 @@ class _AudioBroadcaster:
         with self._lock:
             self._last_chunk_at = now
             self._bytes_total += len(chunk)
+            self._chunks_total += 1
             dead: list[queue.Queue[bytes | None]] = []
             for q in self._clients:
                 try:
                     q.put_nowait(chunk)
                 except queue.Full:
                     # Drop stale audio for a slow client instead of blocking the live feed
+                    self._dropped_chunks += 1
                     try:
                         q.get_nowait()
                         q.put_nowait(chunk)
@@ -483,16 +525,34 @@ class _AudioBroadcaster:
     def snapshot(self) -> dict[str, object]:
         now = time.monotonic()
         with self._lock:
+            dt = now - self._prev_rate_at
+            if dt >= 0.5:
+                if self._last_chunk_at is not None and (now - self._last_chunk_at) < 4.0:
+                    self._live_kbps = ((self._bytes_total - self._prev_bytes) * 8.0) / (dt * 1000.0)
+                else:
+                    self._live_kbps = 0.0
+                self._prev_bytes = self._bytes_total
+                self._prev_rate_at = now
             active = (
                 not self._stopped
                 and self._last_chunk_at is not None
                 and (now - self._last_chunk_at) < 4.0
             )
+            last_chunk_ms = (
+                round((now - self._last_chunk_at) * 1000)
+                if self._last_chunk_at is not None
+                else None
+            )
             return {
                 "active": active,
                 "listeners": len(self._clients),
+                "peak_listeners": self._peak_listeners,
                 "uptime": int(now - self._started_at),
                 "bytes": self._bytes_total,
+                "chunks": self._chunks_total,
+                "dropped_chunks": self._dropped_chunks,
+                "live_kbps": round(self._live_kbps, 1),
+                "last_chunk_ms": last_chunk_ms,
             }
 
     def close(self) -> None:
@@ -506,35 +566,155 @@ class _AudioBroadcaster:
             self._clients.clear()
 
 
+BLUEZ_NODE_MAC_RE = re.compile(r"^bluez_input\.([0-9A-Fa-f]{2}(?:_[0-9A-Fa-f]{2}){5})")
+RSSI_RE = re.compile(r"RSSI return value:\s*(-?\d+)")
+
+
+def _extract_mac_from_node(source_node: str | None) -> str | None:
+    if not source_node:
+        return None
+    match = BLUEZ_NODE_MAC_RE.match(source_node)
+    if not match:
+        return None
+    return match.group(1).replace("_", ":").upper()
+
+
+class _BluetoothStatsCache:
+    """Read-only, TTL-cached Bluetooth device info for the /status nerdy stats panel."""
+
+    def __init__(self, source_node: str | None = None, ttl: float = 5.0) -> None:
+        self._mac = _extract_mac_from_node(source_node)
+        self._ttl = ttl
+        self._lock = threading.Lock()
+        self._fetched_at = 0.0
+        self._data: dict[str, object] = {"bt_mac": self._mac}
+
+    def set_source(self, source_node: str | None) -> None:
+        mac = _extract_mac_from_node(source_node)
+        with self._lock:
+            if mac != self._mac:
+                self._mac = mac
+                self._fetched_at = 0.0
+                self._data = {"bt_mac": mac}
+
+    def get(self) -> dict[str, object]:
+        with self._lock:
+            mac = self._mac
+            if not mac:
+                return {"bt_mac": None}
+            if (time.monotonic() - self._fetched_at) < self._ttl:
+                return dict(self._data)
+
+        data: dict[str, object] = {
+            "bt_mac": mac,
+            "bt_name": None,
+            "bt_connected": None,
+            "bt_trusted": None,
+            "bt_rssi": None,
+            "bt_codec": None,
+        }
+
+        if shutil.which("bluetoothctl"):
+            try:
+                out = subprocess.run(
+                    ["bluetoothctl", "info", mac],
+                    check=False,
+                    text=True,
+                    capture_output=True,
+                    timeout=1.5,
+                ).stdout
+                clean = strip_ansi(out)
+                name_m = re.search(r"^\s*Name:\s*(.+)$", clean, re.MULTILINE)
+                if name_m:
+                    data["bt_name"] = name_m.group(1).strip()
+                for field, key in (("Connected", "bt_connected"), ("Trusted", "bt_trusted")):
+                    fm = re.search(rf"^\s*{field}:\s*(yes|no)\b", clean, re.MULTILINE | re.IGNORECASE)
+                    if fm:
+                        data[key] = fm.group(1).lower() == "yes"
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+        if shutil.which("hcitool"):
+            try:
+                out = subprocess.run(
+                    ["hcitool", "rssi", mac],
+                    check=False,
+                    text=True,
+                    capture_output=True,
+                    timeout=1.5,
+                ).stdout
+                rm = RSSI_RE.search(out)
+                if rm:
+                    data["bt_rssi"] = int(rm.group(1))
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+        if shutil.which("pw-cli"):
+            try:
+                out = subprocess.run(
+                    ["pw-cli", "ls", "Node"],
+                    check=False,
+                    text=True,
+                    capture_output=True,
+                    timeout=1.5,
+                ).stdout
+                cm = re.search(r"codec\s+([A-Za-z0-9_-]+)", out, re.IGNORECASE)
+                if cm:
+                    data["bt_codec"] = cm.group(1).upper()
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+        with self._lock:
+            if self._mac == mac:
+                self._data = data
+                self._fetched_at = time.monotonic()
+            return dict(data)
+
+
 def _player_html() -> bytes:
     """Load the customizable player HTML from `src/bluestreamer/player.html`."""
     return importlib.resources.files("bluestreamer").joinpath("player.html").read_bytes()
 
 
-def _detect_bluez_source() -> str:
-    require_binary("pw-cli")
-    proc = subprocess.run(["pw-cli", "ls", "Node"], check=True, text=True, capture_output=True)
+def _detect_bluez_source(*, exit_on_error: bool = True) -> str | None:
+    if exit_on_error:
+        require_binary("pw-cli")
+    elif not shutil.which("pw-cli"):
+        return None
+    try:
+        proc = subprocess.run(["pw-cli", "ls", "Node"], check=True, text=True, capture_output=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        if exit_on_error:
+            raise
+        return None
     nodes = find_bluez_input_nodes(proc.stdout)
     if not nodes:
-        print(
-            "Error: no active bluez_input.* PipeWire node found. "
-            "Make sure the turntable is connected (try: bluestreamer connect).",
-            file=sys.stderr,
-        )
-        sys.exit(1)
+        if exit_on_error:
+            print(
+                "Error: no active bluez_input.* PipeWire node found. "
+                "Make sure the turntable is connected (try: bluestreamer connect), or pass --wait.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        return None
     if len(nodes) > 1:
-        print("Multiple bluez_input.* nodes found; pass --source:", file=sys.stderr)
-        for node in nodes:
-            print(f"  {node}", file=sys.stderr)
-        sys.exit(1)
+        if exit_on_error:
+            print("Multiple bluez_input.* nodes found; pass --source:", file=sys.stderr)
+            for node in nodes:
+                print(f"  {node}", file=sys.stderr)
+            sys.exit(1)
+        return nodes[0]
     return nodes[0]
 
 
 def _make_stream_handler(
     broadcaster: _AudioBroadcaster,
-    source_node: str,
+    state: dict[str, str | None],
+    bt_stats: _BluetoothStatsCache,
     bitrate: str,
     rate: int,
+    display_host: str,
+    ui_cfg: dict[str, Any],
 ):
     class StreamHandler(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:
@@ -554,12 +734,16 @@ def _make_stream_handler(
                 payload = broadcaster.snapshot()
                 payload.update(
                     {
-                        "source": source_node,
+                        "source": state.get("source"),
                         "format": "MP3",
                         "bitrate": bitrate,
                         "rate": rate,
+                        "channels": DEFAULT_CHANNELS,
+                        "host": display_host,
+                        "ui": ui_cfg,
                     }
                 )
+                payload.update(bt_stats.get())
                 body = json.dumps(payload).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -598,47 +782,42 @@ def _make_stream_handler(
     return StreamHandler
 
 
+def _terminate_procs(*procs: subprocess.Popen[bytes] | None) -> None:
+    for proc in procs:
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=3)
+
+
 def cmd_stream(args: argparse.Namespace) -> int:
     require_binary("pw-record")
     require_binary("ffmpeg")
 
-    source_node = args.source or _detect_bluez_source()
-    broadcaster = _AudioBroadcaster()
+    cfg = load_config(args.config)
+    source_override = args.source or _cfg_get(cfg, "stream", "source")
+    host = args.host or str(_cfg_get(cfg, "stream", "host", "0.0.0.0"))
+    port = args.port or int(_cfg_get(cfg, "stream", "port", DEFAULT_STREAM_PORT))
+    bitrate = args.bitrate or str(_cfg_get(cfg, "stream", "bitrate", DEFAULT_STREAM_BITRATE))
+    rate = args.rate or int(_cfg_get(cfg, "stream", "rate", DEFAULT_SAMPLE_RATE))
+    if args.wait is not None:
+        wait_mode = args.wait
+    else:
+        wait_mode = bool(_cfg_get(cfg, "stream", "wait", False))
+    ui_cfg = cfg.get("ui", {})
 
-    pw_cmd = [
-        "pw-record",
-        f"--target={source_node}",
-        "--rate",
-        str(args.rate),
-        "--channels",
-        str(DEFAULT_CHANNELS),
-        "--format",
-        "s16",
-        "-",
-    ]
-    ff_cmd = [
-        "ffmpeg",
-        "-hide_banner",
-        "-loglevel",
-        "warning",
-        "-f",
-        "s16le",
-        "-ar",
-        str(args.rate),
-        "-ac",
-        str(DEFAULT_CHANNELS),
-        "-i",
-        "pipe:0",
-        "-codec:a",
-        "libmp3lame",
-        "-b:a",
-        args.bitrate,
-        "-f",
-        "mp3",
-        "pipe:1",
-    ]
+    initial_source = source_override or _detect_bluez_source(exit_on_error=not wait_mode)
+
+    broadcaster = _AudioBroadcaster()
+    bt_stats = _BluetoothStatsCache(initial_source)
+    state: dict[str, str | None] = {"source": initial_source}
 
     stop_event = threading.Event()
+    active_procs_lock = threading.Lock()
+    active_procs: list[subprocess.Popen[bytes] | None] = [None, None]
 
     def handle_signal(_signum: int, _frame: object) -> None:
         stop_event.set()
@@ -646,25 +825,94 @@ def cmd_stream(args: argparse.Namespace) -> int:
     prev_sigint = signal.signal(signal.SIGINT, handle_signal)
     prev_sigterm = signal.signal(signal.SIGTERM, handle_signal)
 
-    pw_proc: subprocess.Popen[bytes] | None = None
-    ff_proc: subprocess.Popen[bytes] | None = None
     server: http.server.ThreadingHTTPServer | None = None
 
-    try:
-        pw_proc = subprocess.Popen(pw_cmd, stdout=subprocess.PIPE, start_new_session=True)
-        assert pw_proc.stdout is not None
-        ff_proc = subprocess.Popen(
-            ff_cmd,
-            stdin=pw_proc.stdout,
-            stdout=subprocess.PIPE,
-            start_new_session=True,
-        )
-        # Allow pw-record to receive SIGPIPE if ffmpeg exits
-        pw_proc.stdout.close()
-        assert ff_proc.stdout is not None
+    def run_capture_loop() -> None:
+        announced_wait = False
+        while not stop_event.is_set():
+            src = source_override or _detect_bluez_source(exit_on_error=False)
+            if not src:
+                state["source"] = None
+                bt_stats.set_source(None)
+                if not wait_mode:
+                    break
+                if not announced_wait:
+                    print("Waiting for a bluez_input.* PipeWire source...")
+                    announced_wait = True
+                stop_event.wait(WAIT_POLL_SECONDS)
+                continue
 
-        def pump_audio() -> None:
-            assert ff_proc is not None and ff_proc.stdout is not None
+            if wait_mode and source_override:
+                # Verify an explicit --source node exists before launching pw-record
+                try:
+                    out = subprocess.run(
+                        ["pw-cli", "ls", "Node"], check=False, text=True, capture_output=True, timeout=3
+                    ).stdout
+                    if f'"{src}"' not in out:
+                        state["source"] = None
+                        bt_stats.set_source(None)
+                        if not announced_wait:
+                            print(f"Waiting for PipeWire node {src}...")
+                            announced_wait = True
+                        stop_event.wait(WAIT_POLL_SECONDS)
+                        continue
+                except (OSError, subprocess.SubprocessError):
+                    stop_event.wait(WAIT_POLL_SECONDS)
+                    continue
+
+            announced_wait = False
+            state["source"] = src
+            bt_stats.set_source(src)
+            print(f"Capturing {src} (MP3 {bitrate}, {rate} Hz)")
+
+            pw_cmd = [
+                "pw-record",
+                f"--target={src}",
+                "--rate",
+                str(rate),
+                "--channels",
+                str(DEFAULT_CHANNELS),
+                "--format",
+                "s16",
+                "-",
+            ]
+            ff_cmd = [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "warning",
+                "-f",
+                "s16le",
+                "-ar",
+                str(rate),
+                "-ac",
+                str(DEFAULT_CHANNELS),
+                "-i",
+                "pipe:0",
+                "-codec:a",
+                "libmp3lame",
+                "-b:a",
+                bitrate,
+                "-f",
+                "mp3",
+                "pipe:1",
+            ]
+
+            pw_proc = subprocess.Popen(pw_cmd, stdout=subprocess.PIPE, start_new_session=True)
+            assert pw_proc.stdout is not None
+            ff_proc = subprocess.Popen(
+                ff_cmd,
+                stdin=pw_proc.stdout,
+                stdout=subprocess.PIPE,
+                start_new_session=True,
+            )
+            pw_proc.stdout.close()
+            assert ff_proc.stdout is not None
+
+            with active_procs_lock:
+                active_procs[0] = ff_proc
+                active_procs[1] = pw_proc
+
             fd = ff_proc.stdout.fileno()
             try:
                 while not stop_event.is_set():
@@ -675,24 +923,42 @@ def cmd_stream(args: argparse.Namespace) -> int:
             except OSError:
                 pass
             finally:
-                broadcaster.close()
-                stop_event.set()
+                _terminate_procs(ff_proc, pw_proc)
+                with active_procs_lock:
+                    active_procs[0] = None
+                    active_procs[1] = None
 
-        handler = _make_stream_handler(broadcaster, source_node, args.bitrate, args.rate)
-        server = http.server.ThreadingHTTPServer((args.host, args.port), handler)
+            if not wait_mode:
+                stop_event.set()
+                break
+
+            if not stop_event.is_set():
+                print(f"Capture ended for {src}; waiting to re-attach...")
+                state["source"] = None
+                bt_stats.set_source(None)
+                stop_event.wait(WAIT_POLL_SECONDS)
+
+        if not wait_mode:
+            broadcaster.close()
+            stop_event.set()
+
+    try:
+        display_host = socket.gethostname() if host in ("0.0.0.0", "::") else host
+        if host in ("0.0.0.0", "::") and not display_host.endswith(".local"):
+            display_host = f"{display_host}.local"
+        handler = _make_stream_handler(broadcaster, state, bt_stats, bitrate, rate, display_host, ui_cfg)
+        server = http.server.ThreadingHTTPServer((host, port), handler)
         server.daemon_threads = True
 
-        pump_thread = threading.Thread(target=pump_audio, daemon=True)
+        capture_thread = threading.Thread(target=run_capture_loop, daemon=True)
         server_thread = threading.Thread(target=server.serve_forever, daemon=True)
-        pump_thread.start()
+        capture_thread.start()
         server_thread.start()
 
-        display_host = socket.gethostname() if args.host in ("0.0.0.0", "::") else args.host
-        if args.host in ("0.0.0.0", "::") and not display_host.endswith(".local"):
-            display_host = f"{display_host}.local"
-        print(f"Streaming {source_node} (MP3 {args.bitrate}, {args.rate} Hz)")
-        print(f"  Browser player: http://{display_host}:{args.port}/")
-        print(f"  Direct stream:  http://{display_host}:{args.port}/stream.mp3")
+        mode_label = "wait/auto-reconnect" if wait_mode else "single-session"
+        print(f"bluestreamer stream ready ({mode_label}, MP3 {bitrate}, {rate} Hz)")
+        print(f"  Browser player: http://{display_host}:{port}/")
+        print(f"  Direct stream:  http://{display_host}:{port}/stream.mp3")
         print("Press Ctrl+C to stop.")
 
         while not stop_event.is_set():
@@ -701,18 +967,13 @@ def cmd_stream(args: argparse.Namespace) -> int:
         print("\nStopping stream.")
         return 0
     finally:
+        stop_event.set()
         broadcaster.close()
         if server is not None:
             server.shutdown()
             server.server_close()
-        for proc in (ff_proc, pw_proc):
-            if proc is not None and proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait(timeout=3)
+        with active_procs_lock:
+            _terminate_procs(active_procs[0], active_procs[1])
         signal.signal(signal.SIGINT, prev_sigint)
         signal.signal(signal.SIGTERM, prev_sigterm)
 
@@ -739,6 +1000,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="bluestreamer",
         description="Manage BlueZ A2DP Audio Sink setup for receiving turntable audio.",
+    )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help=f"Path to TOML settings file (default: {DEFAULT_CONFIG_PATH}).",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -826,7 +1093,7 @@ def build_parser() -> argparse.ArgumentParser:
         "mac",
         nargs="?",
         default=None,
-        help="Bluetooth MAC address (optional if only one device or ITTB401 is paired).",
+        help="Bluetooth MAC address (optional if only one device or [device] is set in config.toml).",
     )
     connect_parser.add_argument(
         "--name",
@@ -851,25 +1118,40 @@ def build_parser() -> argparse.ArgumentParser:
     )
     stream_parser.add_argument(
         "--host",
-        default="0.0.0.0",
-        help="Address to bind the HTTP server on (default: 0.0.0.0).",
+        default=None,
+        help="Address to bind the HTTP server on (default: config.toml or 0.0.0.0).",
     )
     stream_parser.add_argument(
         "--port",
         type=positive_int,
-        default=DEFAULT_STREAM_PORT,
-        help=f"Port to serve on (default: {DEFAULT_STREAM_PORT}; avoids 8080).",
+        default=None,
+        help=f"Port to serve on (default: config.toml or {DEFAULT_STREAM_PORT}; avoids 8080).",
     )
     stream_parser.add_argument(
         "--bitrate",
-        default=DEFAULT_STREAM_BITRATE,
-        help=f"MP3 bitrate passed to ffmpeg (default: {DEFAULT_STREAM_BITRATE}).",
+        default=None,
+        help=f"MP3 bitrate passed to ffmpeg (default: config.toml or {DEFAULT_STREAM_BITRATE}).",
     )
     stream_parser.add_argument(
         "--rate",
         type=positive_int,
-        default=DEFAULT_SAMPLE_RATE,
-        help=f"PCM capture sample rate in Hz (default: {DEFAULT_SAMPLE_RATE}).",
+        default=None,
+        help=f"PCM capture sample rate in Hz (default: config.toml or {DEFAULT_SAMPLE_RATE}).",
+    )
+    wait_group = stream_parser.add_mutually_exclusive_group()
+    wait_group.add_argument(
+        "--wait",
+        dest="wait",
+        action="store_true",
+        default=None,
+        help="Keep HTTP server up and auto-attach whenever a bluez_input.* node appears.",
+    )
+    wait_group.add_argument(
+        "--no-wait",
+        dest="wait",
+        action="store_false",
+        default=None,
+        help="Exit immediately if no bluez_input.* node is active (overrides config.toml).",
     )
     stream_parser.set_defaults(func=cmd_stream)
 

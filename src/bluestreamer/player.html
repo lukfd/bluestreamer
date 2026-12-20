@@ -522,6 +522,131 @@
       color: rgba(155, 144, 131, 0.72);
     }
 
+    /* Expandable Nerdy Stats Drawer */
+    .nerd-panel {
+      margin-top: 12px;
+      border-top: 1px solid var(--border);
+      padding-top: 10px;
+    }
+
+    .nerd-toggle {
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      cursor: pointer;
+      user-select: none;
+      font-size: 0.74rem;
+      font-weight: 550;
+      color: var(--muted);
+      padding: 4px 2px;
+      transition: color 0.14s ease;
+    }
+
+    .nerd-toggle::-webkit-details-marker { display: none; }
+    .nerd-toggle:hover { color: var(--text); }
+
+    .nerd-chevron {
+      width: 14px;
+      height: 14px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      transition: transform 0.2s ease;
+    }
+
+    .nerd-panel[open] .nerd-chevron {
+      transform: rotate(180deg);
+    }
+
+    .nerd-body {
+      margin-top: 10px;
+      background: rgba(12, 10, 9, 0.55);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px;
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+    }
+
+    .spark-wrap {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+      padding-bottom: 9px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .spark-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 82px;
+    }
+
+    .spark-label {
+      font-family: var(--font-ui);
+      font-size: 0.62rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+    }
+
+    .spark-val {
+      font-size: 0.86rem;
+      font-weight: 650;
+      color: var(--accent-strong);
+    }
+
+    .spark-svg {
+      flex: 1;
+      height: 30px;
+      overflow: visible;
+    }
+
+    .nerd-section {
+      font-family: var(--font-ui);
+      font-size: 0.6rem;
+      font-weight: 650;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin: 10px 0 5px;
+    }
+
+    .nerd-section:first-of-type {
+      margin-top: 0;
+    }
+
+    .nerd-grid {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 4px 12px;
+      align-items: baseline;
+    }
+
+    .nerd-k {
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .nerd-v {
+      color: var(--text);
+      text-align: right;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .nerd-v.ok { color: #9de0a1; }
+    .nerd-v.warn { color: #f0c078; }
+    .nerd-v.bad { color: #ea8985; }
+
     @media (max-width: 400px) {
       .player { padding: 18px 16px 16px; border-radius: 20px; }
       .arm { height: 142px; }
@@ -535,8 +660,8 @@
     <header class="header">
       <div class="brand">
         <!-- Personalize your turntable title & subtitle here -->
-        <h1 class="title">Luca's Turntable</h1>
-        <p class="subtitle">bluestreamer &middot; lucaone</p>
+        <h1 class="title" id="uiTitle">Turntable</h1>
+        <p class="subtitle" id="uiSubtitle">bluestreamer</p>
       </div>
       <div class="status-pill" id="statusPill">
         <span class="status-dot"></span>
@@ -549,8 +674,8 @@
         <div class="vinyl">
           <div class="label">
             <!-- Personalize the center record label here -->
-            <span class="label-top">Side A</span>
-            <span class="label-bottom">ITTB401</span>
+            <span class="label-top" id="uiLabelTop">Side A</span>
+            <span class="label-bottom" id="uiLabelBottom">VINYL</span>
           </div>
           <div class="spindle"></div>
         </div>
@@ -616,6 +741,55 @@
 
     <p class="hint">Space to play / pause &middot; M to mute</p>
 
+    <details class="nerd-panel" id="nerdPanel">
+      <summary class="nerd-toggle">
+        <span>Stats &amp; details</span>
+        <svg class="nerd-chevron" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M6 9l6 6 6-6"/>
+        </svg>
+      </summary>
+      <div class="nerd-body">
+        <div class="spark-wrap">
+          <div class="spark-meta">
+            <span class="spark-label">Live bitrate</span>
+            <span class="spark-val" id="nLiveKbps">&mdash;</span>
+          </div>
+          <svg class="spark-svg" viewBox="0 0 180 30" preserveAspectRatio="none" aria-label="Live bitrate sparkline">
+            <polyline id="sparkArea" fill="rgba(217,154,78,0.14)" stroke="none" points=""/>
+            <polyline id="sparkLine" fill="none" stroke="#d99a4e" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" points=""/>
+          </svg>
+        </div>
+
+        <div class="nerd-section">Stream</div>
+        <div class="nerd-grid">
+          <span class="nerd-k">Encoding</span><span class="nerd-v" id="nEncoding">&mdash;</span>
+          <span class="nerd-k">Data sent</span><span class="nerd-v" id="nBytes">&mdash;</span>
+          <span class="nerd-k">Chunks</span><span class="nerd-v" id="nChunks">&mdash;</span>
+          <span class="nerd-k">Dropped</span><span class="nerd-v" id="nDropped">&mdash;</span>
+          <span class="nerd-k">Last frame</span><span class="nerd-v" id="nLastChunk">&mdash;</span>
+          <span class="nerd-k">Listeners</span><span class="nerd-v" id="nListeners">&mdash;</span>
+          <span class="nerd-k">Host</span><span class="nerd-v" id="nHost">&mdash;</span>
+        </div>
+
+        <div class="nerd-section">Bluetooth</div>
+        <div class="nerd-grid">
+          <span class="nerd-k">Device</span><span class="nerd-v" id="nBtName">&mdash;</span>
+          <span class="nerd-k">MAC</span><span class="nerd-v" id="nBtMac">&mdash;</span>
+          <span class="nerd-k">Codec</span><span class="nerd-v" id="nBtCodec">&mdash;</span>
+          <span class="nerd-k">Link</span><span class="nerd-v" id="nBtConn">&mdash;</span>
+          <span class="nerd-k">RSSI</span><span class="nerd-v" id="nBtRssi">&mdash;</span>
+        </div>
+
+        <div class="nerd-section">Browser</div>
+        <div class="nerd-grid">
+          <span class="nerd-k">Buffer ahead</span><span class="nerd-v" id="nBuffer">&mdash;</span>
+          <span class="nerd-k">Playtime</span><span class="nerd-v" id="nPlaytime">&mdash;</span>
+          <span class="nerd-k">Ready state</span><span class="nerd-v" id="nReadyState">&mdash;</span>
+          <span class="nerd-k">/status RTT</span><span class="nerd-v" id="nRtt">&mdash;</span>
+        </div>
+      </div>
+    </details>
+
     <audio id="audio" preload="none"></audio>
   </main>
 
@@ -636,6 +810,32 @@
       const statUptime = document.getElementById("statUptime");
       const sourceText = document.getElementById("sourceText");
       const copyBtn = document.getElementById("copyBtn");
+      const uiTitle = document.getElementById("uiTitle");
+      const uiSubtitle = document.getElementById("uiSubtitle");
+      const uiLabelTop = document.getElementById("uiLabelTop");
+      const uiLabelBottom = document.getElementById("uiLabelBottom");
+      const nLiveKbps = document.getElementById("nLiveKbps");
+      const sparkLine = document.getElementById("sparkLine");
+      const sparkArea = document.getElementById("sparkArea");
+      const nEncoding = document.getElementById("nEncoding");
+      const nBytes = document.getElementById("nBytes");
+      const nChunks = document.getElementById("nChunks");
+      const nDropped = document.getElementById("nDropped");
+      const nLastChunk = document.getElementById("nLastChunk");
+      const nListeners = document.getElementById("nListeners");
+      const nHost = document.getElementById("nHost");
+      const nBtName = document.getElementById("nBtName");
+      const nBtMac = document.getElementById("nBtMac");
+      const nBtCodec = document.getElementById("nBtCodec");
+      const nBtConn = document.getElementById("nBtConn");
+      const nBtRssi = document.getElementById("nBtRssi");
+      const nBuffer = document.getElementById("nBuffer");
+      const nPlaytime = document.getElementById("nPlaytime");
+      const nReadyState = document.getElementById("nReadyState");
+      const nRtt = document.getElementById("nRtt");
+      const kbpsHistory = [];
+      const MAX_POINTS = 30;
+      const READY_STATES = ["HAVE_NOTHING", "HAVE_METADATA", "HAVE_CURRENT_DATA", "HAVE_FUTURE_DATA", "HAVE_ENOUGH_DATA"];
 
       const PLAY_PATH = '<path d="M8 5.5v13l10.5-6.5z"/>';
       const PAUSE_PATH = '<rect x="6.5" y="5" width="4" height="14" rx="1"/><rect x="13.5" y="5" width="4" height="14" rx="1"/>';
@@ -766,16 +966,121 @@
         return `${r}s`;
       }
 
+      function formatBytes(bytes) {
+        if (typeof bytes !== "number" || bytes < 0) return "—";
+        if (bytes < 1024) return `${bytes} B`;
+        if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+        if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+        return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+      }
+
+      function updateSparkline(kbps) {
+        if (typeof kbps === "number" && !Number.isNaN(kbps)) {
+          kbpsHistory.push(kbps);
+          if (kbpsHistory.length > MAX_POINTS) kbpsHistory.shift();
+        }
+        if (kbpsHistory.length < 2) return;
+        const w = 180, h = 28, pad = 2;
+        const max = Math.max(220, ...kbpsHistory) * 1.05;
+        const step = w / (MAX_POINTS - 1);
+        const offset = (MAX_POINTS - kbpsHistory.length) * step;
+        const pts = kbpsHistory.map((v, i) => {
+          const x = offset + i * step;
+          const y = h - Math.min(1, Math.max(0, v / max)) * (h - pad) - 1;
+          return `${x.toFixed(1)},${y.toFixed(1)}`;
+        });
+        sparkLine.setAttribute("points", pts.join(" "));
+        const firstX = offset.toFixed(1);
+        const lastX = (offset + (kbpsHistory.length - 1) * step).toFixed(1);
+        sparkArea.setAttribute("points", `${firstX},${h} ${pts.join(" ")} ${lastX},${h}`);
+      }
+
+      function updateBrowserStats() {
+        let bufAhead = 0;
+        if (audio.buffered && audio.buffered.length > 0) {
+          const end = audio.buffered.end(audio.buffered.length - 1);
+          bufAhead = Math.max(0, end - audio.currentTime);
+        }
+        nBuffer.textContent = audio.paused && bufAhead === 0 ? "—" : `${bufAhead.toFixed(2)} s`;
+        nPlaytime.textContent = audio.currentTime > 0 ? formatUptime(audio.currentTime) : "—";
+        nReadyState.textContent = READY_STATES[audio.readyState] || String(audio.readyState);
+      }
+
+      function setBadge(el, text, cls) {
+        el.textContent = text;
+        el.className = "nerd-v" + (cls ? ` ${cls}` : "");
+      }
+
       async function pollStatus() {
+        const t0 = performance.now();
         try {
           const res = await fetch("/status", { cache: "no-store" });
+          const rtt = Math.round(performance.now() - t0);
           if (!res.ok) throw new Error("bad status");
           const data = await res.json();
           statFormat.textContent = `${data.format} ${data.bitrate}`;
           statListeners.textContent = String(data.listeners);
           statUptime.textContent = formatUptime(data.uptime);
-          sourceText.textContent = data.source;
-          sourceText.title = data.source;
+          if (data.source) {
+            sourceText.textContent = data.source;
+            sourceText.title = data.source;
+          } else {
+            sourceText.textContent = "Waiting for Bluetooth audio…";
+            sourceText.title = "No active bluez_input.* PipeWire source";
+          }
+
+          if (data.ui && typeof data.ui === "object") {
+            if (data.ui.title) {
+              uiTitle.textContent = data.ui.title;
+              document.title = data.ui.title;
+            }
+            if (data.ui.subtitle) uiSubtitle.textContent = data.ui.subtitle;
+            if (data.ui.label_top) uiLabelTop.textContent = data.ui.label_top;
+            if (data.ui.label_bottom) uiLabelBottom.textContent = data.ui.label_bottom;
+          }
+
+          // Nerdy stream stats
+          const kbps = typeof data.live_kbps === "number" ? data.live_kbps : null;
+          nLiveKbps.textContent = kbps !== null ? `${kbps.toFixed(1)} kbps` : "—";
+          updateSparkline(kbps);
+          const chLabel = data.channels === 2 ? "stereo" : `${data.channels}ch`;
+          nEncoding.textContent = `${data.format} ${data.bitrate} · ${(data.rate / 1000).toFixed(1)} kHz ${chLabel}`;
+          nBytes.textContent = formatBytes(data.bytes);
+          nChunks.textContent = typeof data.chunks === "number" ? data.chunks.toLocaleString() : "—";
+          const dropped = typeof data.dropped_chunks === "number" ? data.dropped_chunks : 0;
+          setBadge(nDropped, String(dropped), dropped > 0 ? "warn" : "ok");
+          if (typeof data.last_chunk_ms === "number") {
+            const cls = data.last_chunk_ms < 1000 ? "ok" : data.last_chunk_ms < 4000 ? "warn" : "bad";
+            setBadge(nLastChunk, `${data.last_chunk_ms} ms ago`, cls);
+          } else {
+            setBadge(nLastChunk, "—", "");
+          }
+          const peak = typeof data.peak_listeners === "number" ? data.peak_listeners : data.listeners;
+          nListeners.textContent = `${data.listeners} live (peak ${peak})`;
+          nHost.textContent = data.host || window.location.hostname;
+
+          // Bluetooth stats
+          nBtName.textContent = data.bt_name || "—";
+          nBtMac.textContent = data.bt_mac || "—";
+          nBtCodec.textContent = data.bt_codec || "—";
+          if (data.bt_connected === true) {
+            setBadge(nBtConn, data.bt_trusted ? "Connected (trusted)" : "Connected", "ok");
+          } else if (data.bt_connected === false) {
+            setBadge(nBtConn, "Disconnected", "bad");
+          } else {
+            setBadge(nBtConn, "—", "");
+          }
+          if (typeof data.bt_rssi === "number") {
+            const rCls = data.bt_rssi >= -5 ? "ok" : data.bt_rssi >= -15 ? "warn" : "bad";
+            const desc = data.bt_rssi === 0 ? "optimal" : `${data.bt_rssi} dB`;
+            setBadge(nBtRssi, `${data.bt_rssi} (${desc})`, rCls);
+          } else {
+            setBadge(nBtRssi, "—", "");
+          }
+
+          nRtt.textContent = `${rtt} ms`;
+          updateBrowserStats();
+
           if (!data.active && audio.paused) {
             setStatus("offline", "No audio");
           } else if (data.active && audio.paused && statusText.textContent === "No audio") {
@@ -783,12 +1088,15 @@
           }
         } catch {
           if (audio.paused) setStatus("offline", "Offline");
+          setBadge(nRtt, "error", "bad");
         }
       }
 
       updateVolumeUI();
+      updateBrowserStats();
       pollStatus();
-      setInterval(pollStatus, 3000);
+      setInterval(pollStatus, 2000);
+      setInterval(updateBrowserStats, 1000);
       // Try gentle autoplay (browsers that block it simply stay in "Ready")
       startLive();
     })();
