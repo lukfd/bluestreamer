@@ -1,0 +1,422 @@
+#!/usr/bin/env bash
+# Backup original BlueZ/WirePlumber/headless settings on lucaone (Ubuntu 24.04)
+# and apply the changes required for headless Bluetooth A2DP Audio Sink operation.
+#
+# Run as your normal user (it invokes sudo only for system-level steps):
+#   ./setup.sh
+#   ./setup.sh --dry-run
+#   ./setup.sh --restore ~/.local/state/bluestreamer/backups/<timestamp>
+
+set -euo pipefail
+
+MAIN_CONF="${MAIN_CONF:-/etc/bluetooth/main.conf}"
+EXPECTED_CLASS="0x240414"
+FAST_CONNECTABLE="true"
+DRY_RUN=0
+SKIP_AUDIO_GROUP=0
+RESTORE_DIR=""
+BACKUP_ROOT=""
+TARGET_USER=""
+
+usage() {
+    cat <<'EOF'
+Usage: setup.sh [OPTIONS]
+
+Back up original settings and configure lucaone (Ubuntu 24.04) for headless
+Bluetooth A2DP Audio Sink operation:
+  1. Set Class = 0x240414 and FastConnectable = true under [General] in
+     /etc/bluetooth/main.conf, then restart bluetooth.service.
+  2. Enable systemd user lingering (loginctl enable-linger <user>).
+  3. Disable WirePlumber 0.4.x logind seat monitoring via
+     ~/.config/wireplumber/bluetooth.lua.d/51-bluez-config.lua, then restart
+     wireplumber.
+  4. Add <user> to the 'audio' group for headless /dev/snd playback
+     (skip with --skip-audio-group).
+
+Options:
+  --dry-run             Show backups, diffs, and commands without modifying anything.
+  --skip-audio-group    Do not add the user to the 'audio' group.
+  --class HEX           Bluetooth device class (default: 0x240414, Loudspeaker).
+  --user NAME           Target user (default: $SUDO_USER if set, else current user).
+  --backup-dir PATH     Directory to store the backup (default: ~/.local/state/bluestreamer/backups/<UTC>).
+  --restore PATH        Restore settings from a previous backup directory.
+  -h, --help            Show this help message.
+EOF
+}
+
+die() { printf 'Error: %s\n' "$1" >&2; exit 1; }
+info() { printf '==> %s\n' "$1"; }
+note() { printf '    %s\n' "$1"; }
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --dry-run)
+            DRY_RUN=1
+            shift
+            ;;
+        --skip-audio-group)
+            SKIP_AUDIO_GROUP=1
+            shift
+            ;;
+        --class)
+            [[ $# -ge 2 ]] || die "--class requires a value"
+            EXPECTED_CLASS="$2"
+            shift 2
+            ;;
+        --user)
+            [[ $# -ge 2 ]] || die "--user requires a value"
+            TARGET_USER="$2"
+            shift 2
+            ;;
+        --backup-dir)
+            [[ $# -ge 2 ]] || die "--backup-dir requires a value"
+            BACKUP_ROOT="$2"
+            shift 2
+            ;;
+        --restore)
+            [[ $# -ge 2 ]] || die "--restore requires a value"
+            RESTORE_DIR="$2"
+            shift 2
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            die "Unknown option: $1 (see --help)"
+            ;;
+    esac
+done
+
+# Validate class hex format
+EXPECTED_CLASS="$(python3 -c '
+import sys
+raw = sys.argv[1]
+try:
+    val = int(raw, 0)
+except ValueError:
+    raise SystemExit(1)
+if not (0 <= val <= 0xFFFFFF):
+    raise SystemExit(1)
+print(f"0x{val:06x}")
+' "$EXPECTED_CLASS")" || die "Invalid Bluetooth device class (expected 24-bit hex like 0x240414)"
+
+# Determine target user safely (never silently target root via sudo)
+if [[ -z "$TARGET_USER" ]]; then
+    if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
+        TARGET_USER="$SUDO_USER"
+    else
+        TARGET_USER="$(id -un)"
+    fi
+fi
+if [[ "$TARGET_USER" == "root" ]]; then
+    die "Refusing to target 'root'; run as your normal user or pass --user <name>."
+fi
+
+TARGET_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6 || true)"
+if [[ -z "$TARGET_HOME" || ! -d "$TARGET_HOME" ]]; then
+    TARGET_HOME="$(python3 -c 'import pwd, sys; print(pwd.getpwnam(sys.argv[1]).pw_dir)' "$TARGET_USER" 2>/dev/null || true)"
+fi
+[[ -n "$TARGET_HOME" && -d "$TARGET_HOME" ]] || die "Could not resolve home directory for user '$TARGET_USER'."
+
+WP_DIR="$TARGET_HOME/.config/wireplumber/bluetooth.lua.d"
+WP_FILE="$WP_DIR/51-bluez-config.lua"
+
+as_root() {
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        printf '    [dry-run] %s\n' "$*"
+        return 0
+    fi
+    if [[ "$EUID" -eq 0 ]]; then
+        "$@"
+    else
+        sudo "$@"
+    fi
+}
+
+as_user_systemctl() {
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        printf '    [dry-run] systemctl --user %s\n' "$*"
+        return 0
+    fi
+    if [[ "$(id -un)" == "$TARGET_USER" ]]; then
+        systemctl --user "$@"
+    else
+        local uid
+        uid="$(id -u "$TARGET_USER")"
+        sudo -u "$TARGET_USER" XDG_RUNTIME_DIR="/run/user/$uid" systemctl --user "$@"
+    fi
+}
+
+run_restore() {
+    local bdir="$1"
+    local manifest="$bdir/state.env"
+    [[ -d "$bdir" ]] || die "Backup directory not found: $bdir"
+    [[ -r "$manifest" ]] || die "Backup manifest not found: $manifest"
+
+    local orig_user="" orig_main_conf="" orig_wp_file="" wp_existed="" linger_was="" audio_was=""
+    while IFS='=' read -r key val; do
+        case "$key" in
+            TARGET_USER)      orig_user="$val" ;;
+            MAIN_CONF)        orig_main_conf="$val" ;;
+            WP_FILE)          orig_wp_file="$val" ;;
+            WP_FILE_EXISTED)  wp_existed="$val" ;;
+            LINGER_WAS)       linger_was="$val" ;;
+            AUDIO_GROUP_WAS)  audio_was="$val" ;;
+        esac
+    done < "$manifest"
+
+    [[ -n "$orig_user" ]] || orig_user="$TARGET_USER"
+    [[ -n "$orig_main_conf" ]] || orig_main_conf="$MAIN_CONF"
+    [[ -n "$orig_wp_file" ]] || orig_wp_file="$WP_FILE"
+
+    info "Restoring settings from $bdir (user: $orig_user)"
+
+    if [[ -f "$bdir/main.conf.bak" ]]; then
+        info "Restoring $orig_main_conf"
+        as_root cp "$bdir/main.conf.bak" "$orig_main_conf"
+        as_root systemctl restart bluetooth
+    else
+        note "No main.conf.bak found; skipping $orig_main_conf"
+    fi
+
+    if [[ "$wp_existed" == "yes" && -f "$bdir/51-bluez-config.lua.bak" ]]; then
+        info "Restoring $orig_wp_file"
+        if [[ "$DRY_RUN" -eq 1 ]]; then
+            note "[dry-run] cp -p $bdir/51-bluez-config.lua.bak $orig_wp_file"
+        else
+            mkdir -p "$(dirname "$orig_wp_file")"
+            cp -p "$bdir/51-bluez-config.lua.bak" "$orig_wp_file"
+        fi
+        as_user_systemctl restart wireplumber
+    elif [[ "$wp_existed" == "no" ]]; then
+        info "Removing $orig_wp_file (did not exist before setup)"
+        if [[ "$DRY_RUN" -eq 1 ]]; then
+            note "[dry-run] rm -f $orig_wp_file"
+        else
+            rm -f "$orig_wp_file"
+        fi
+        as_user_systemctl restart wireplumber
+    fi
+
+    if [[ "$linger_was" == "no" ]]; then
+        info "Disabling lingering for $orig_user"
+        as_root loginctl disable-linger "$orig_user"
+    elif [[ "$linger_was" == "yes" ]]; then
+        note "Leaving lingering enabled for $orig_user (was already yes)"
+    fi
+
+    if [[ "$audio_was" == "no" ]]; then
+        info "Removing $orig_user from 'audio' group"
+        as_root gpasswd -d "$orig_user" audio
+    elif [[ "$audio_was" == "yes" ]]; then
+        note "Leaving $orig_user in 'audio' group (was already a member)"
+    fi
+
+    info "Restore complete."
+}
+
+if [[ -n "$RESTORE_DIR" ]]; then
+    run_restore "$RESTORE_DIR"
+    exit 0
+fi
+
+# Verify prerequisites
+command -v python3 >/dev/null 2>&1 || die "python3 is required."
+[[ -r "$MAIN_CONF" ]] || die "Cannot read $MAIN_CONF."
+
+if command -v wireplumber >/dev/null 2>&1; then
+    WP_VER="$(wireplumber --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)"
+else
+    WP_VER=""
+fi
+if [[ -n "$WP_VER" && "$WP_VER" != 0.4.* ]]; then
+    die "Detected WirePlumber $WP_VER; this script targets WirePlumber 0.4.x (Ubuntu 24.04). Update ~/.config/wireplumber/wireplumber.conf.d/ manually."
+fi
+
+# Resolve backup directory
+TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+BACKUP_DIR="${BACKUP_ROOT:-$TARGET_HOME/.local/state/bluestreamer/backups/$TIMESTAMP}"
+
+# Gather current state
+LINGER_WAS="unknown"
+if command -v loginctl >/dev/null 2>&1; then
+    LINGER_WAS="$(loginctl show-user "$TARGET_USER" -p Linger --value 2>/dev/null || echo "unknown")"
+fi
+if id -nG "$TARGET_USER" | tr ' ' '\n' | grep -qx 'audio'; then
+    AUDIO_GROUP_WAS="yes"
+else
+    AUDIO_GROUP_WAS="no"
+fi
+if [[ -f "$WP_FILE" ]]; then
+    WP_FILE_EXISTED="yes"
+else
+    WP_FILE_EXISTED="no"
+fi
+
+# 1. Backup original settings first
+info "Backing up original settings to $BACKUP_DIR"
+if [[ "$DRY_RUN" -eq 1 ]]; then
+    note "[dry-run] mkdir -p $BACKUP_DIR"
+    note "[dry-run] cp -p $MAIN_CONF $BACKUP_DIR/main.conf.bak"
+    if [[ "$WP_FILE_EXISTED" == "yes" ]]; then
+        note "[dry-run] cp -p $WP_FILE $BACKUP_DIR/51-bluez-config.lua.bak"
+    else
+        note "[dry-run] $WP_FILE does not exist (recorded in state.env)"
+    fi
+    note "[dry-run] write $BACKUP_DIR/state.env (LINGER_WAS=$LINGER_WAS, AUDIO_GROUP_WAS=$AUDIO_GROUP_WAS)"
+else
+    mkdir -p "$BACKUP_DIR"
+    cp -p "$MAIN_CONF" "$BACKUP_DIR/main.conf.bak"
+    if [[ "$WP_FILE_EXISTED" == "yes" ]]; then
+        cp -p "$WP_FILE" "$BACKUP_DIR/51-bluez-config.lua.bak"
+    fi
+    cat > "$BACKUP_DIR/state.env" <<EOF
+TARGET_USER=$TARGET_USER
+MAIN_CONF=$MAIN_CONF
+WP_FILE=$WP_FILE
+WP_FILE_EXISTED=$WP_FILE_EXISTED
+LINGER_WAS=$LINGER_WAS
+AUDIO_GROUP_WAS=$AUDIO_GROUP_WAS
+CREATED_UTC=$TIMESTAMP
+EOF
+    note "Saved main.conf.bak and state.env"
+fi
+
+# 2. Patch /etc/bluetooth/main.conf safely via temp file
+info "Updating $MAIN_CONF (Class = $EXPECTED_CLASS, FastConnectable = $FAST_CONNECTABLE)"
+TMP_CONF="$(mktemp)"
+trap 'rm -f "$TMP_CONF"' EXIT
+
+python3 - "$MAIN_CONF" "$TMP_CONF" "$EXPECTED_CLASS" "$FAST_CONNECTABLE" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+src_path, dst_path, target_class, target_fast = sys.argv[1:5]
+lines = Path(src_path).read_text(encoding="utf-8").splitlines(keepends=True)
+
+updates = {
+    "Class": target_class,
+    "FastConnectable": target_fast,
+}
+
+# Locate [General] section bounds
+gen_start = None
+gen_end = len(lines)
+section_re = re.compile(r"^\s*\[([^\]]+)\]\s*$")
+
+for idx, line in enumerate(lines):
+    m = section_re.match(line)
+    if m:
+        name = m.group(1).strip().lower()
+        if gen_start is None and name == "general":
+            gen_start = idx
+        elif gen_start is not None:
+            gen_end = idx
+            break
+
+if gen_start is None:
+    new_lines = [
+        "[General]\n",
+        f"Class = {target_class}\n",
+        f"FastConnectable = {target_fast}\n",
+        "\n",
+    ] + lines
+else:
+    new_lines = list(lines)
+    to_insert = []
+    for key, val in updates.items():
+        active_re = re.compile(rf"^(\s*){re.escape(key)}\s*=.*(\r?\n)?$", re.IGNORECASE)
+        comment_re = re.compile(rf"^(\s*)[#;]\s*{re.escape(key)}\s*=.*(\r?\n)?$", re.IGNORECASE)
+
+        active_idx = None
+        comment_idx = None
+        for idx in range(gen_start + 1, gen_end):
+            if active_re.match(new_lines[idx]):
+                active_idx = idx
+                break
+            if comment_idx is None and comment_re.match(new_lines[idx]):
+                comment_idx = idx
+
+        if active_idx is not None:
+            m = active_re.match(new_lines[active_idx])
+            nl = m.group(2) or "\n"
+            new_lines[active_idx] = f"{m.group(1)}{key} = {val}{nl}"
+        elif comment_idx is not None:
+            m = comment_re.match(new_lines[comment_idx])
+            nl = m.group(2) or "\n"
+            new_lines[comment_idx] = f"{m.group(1)}{key} = {val}{nl}"
+        else:
+            to_insert.append(f"{key} = {val}\n")
+
+    if to_insert:
+        new_lines[gen_start + 1 : gen_start + 1] = to_insert
+
+Path(dst_path).write_text("".join(new_lines), encoding="utf-8")
+PY
+
+if diff -u "$MAIN_CONF" "$TMP_CONF" > /dev/null 2>&1; then
+    note "$MAIN_CONF already matches desired settings (no changes needed)."
+else
+    diff -u "$MAIN_CONF" "$TMP_CONF" || true
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        note "[dry-run] install updated $MAIN_CONF and restart bluetooth.service"
+    else
+        # Preserve existing file mode and ownership while replacing contents
+        as_root cp "$TMP_CONF" "$MAIN_CONF"
+        as_root systemctl restart bluetooth
+    fi
+fi
+
+# 3. Enable user lingering
+info "Enabling systemd user lingering for $TARGET_USER"
+if [[ "$LINGER_WAS" == "yes" ]]; then
+    note "Linger is already enabled for $TARGET_USER."
+else
+    as_root loginctl enable-linger "$TARGET_USER"
+fi
+
+# 4. Disable WirePlumber 0.4.x logind seat monitoring
+info "Configuring WirePlumber 0.4.x override at $WP_FILE"
+WP_CONTENT='bluez_monitor.properties["with-logind"] = false
+'
+if [[ -f "$WP_FILE" ]] && [[ "$(cat "$WP_FILE")" == "${WP_CONTENT%$'\n'}" ]]; then
+    note "$WP_FILE already configured (no changes needed)."
+else
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        note "[dry-run] mkdir -p $WP_DIR"
+        note "[dry-run] write $WP_FILE:"
+        note "          bluez_monitor.properties[\"with-logind\"] = false"
+        note "[dry-run] systemctl --user restart wireplumber"
+    else
+        mkdir -p "$WP_DIR"
+        printf '%s' "$WP_CONTENT" > "$WP_FILE"
+        if [[ "$(id -un)" != "$TARGET_USER" ]]; then
+            chown -R "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/.config/wireplumber"
+        fi
+        as_user_systemctl restart wireplumber
+    fi
+fi
+
+# 5. Add user to audio group for headless /dev/snd local playback
+if [[ "$SKIP_AUDIO_GROUP" -eq 1 ]]; then
+    info "Skipping 'audio' group change (--skip-audio-group)."
+else
+    info "Ensuring $TARGET_USER is in the 'audio' group (for local 3.5 mm playback)"
+    if [[ "$AUDIO_GROUP_WAS" == "yes" ]]; then
+        note "$TARGET_USER is already in the 'audio' group."
+    else
+        as_root usermod -aG audio "$TARGET_USER"
+        note "Log out and back in (or reboot) for the new 'audio' group membership to take effect."
+    fi
+fi
+
+printf '\n'
+if [[ "$DRY_RUN" -eq 1 ]]; then
+    info "Dry run complete. No files or settings were modified."
+else
+    info "Setup complete. Backup saved to: $BACKUP_DIR"
+    note "To revert:   $0 --restore $BACKUP_DIR"
+    note "To verify:   ./check.sh"
+fi
