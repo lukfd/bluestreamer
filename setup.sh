@@ -18,6 +18,7 @@ BT_DROPIN_DIR="${BT_DROPIN_DIR:-/etc/systemd/system/bluetooth.service.d}"
 BT_DROPIN_FILE="$BT_DROPIN_DIR/no-hostname-plugin.conf"
 EXPECTED_CLASS="0x240414"
 FAST_CONNECTABLE="true"
+BT_NAME=""
 DRY_RUN=0
 DO_RESET=0
 SKIP_AUDIO_GROUP=0
@@ -31,8 +32,8 @@ Usage: setup.sh [OPTIONS]
 
 Back up original settings and configure lucaone (Ubuntu 24.04) for headless
 Bluetooth A2DP Audio Sink operation:
-  1. Set Class = 0x240414 and FastConnectable = true under [General] in
-     /etc/bluetooth/main.conf.
+  1. Set Class = 0x240414, FastConnectable = true, and Name = <hostname> under
+     [General] in /etc/bluetooth/main.conf.
   2. Disable BlueZ's hostname plugin via
      /etc/systemd/system/bluetooth.service.d/no-hostname-plugin.conf so
      systemd-hostnamed (Chassis: desktop) doesn't override Class back to
@@ -48,6 +49,7 @@ Options:
   --dry-run             Show backups, diffs, and commands without modifying anything.
   --skip-audio-group    Do not add the user to the 'audio' group.
   --class HEX           Bluetooth device class (default: 0x240414, Loudspeaker).
+  --name NAME           Advertised Bluetooth adapter name (default: short hostname).
   --user NAME           Target user (default: $SUDO_USER if set, else current user).
   --backup-dir PATH     Directory to store the backup (default: ~/.local/state/bluestreamer/backups/<UTC>).
   --log-file PATH       Append run output to PATH (default: ./setup.log next to setup.sh).
@@ -76,6 +78,11 @@ while [[ $# -gt 0 ]]; do
         --class)
             [[ $# -ge 2 ]] || die "--class requires a value"
             EXPECTED_CLASS="$2"
+            shift 2
+            ;;
+        --name)
+            [[ $# -ge 2 ]] || die "--name requires a value"
+            BT_NAME="$2"
             shift 2
             ;;
         --user)
@@ -161,6 +168,10 @@ if [[ -z "$TARGET_HOME" || ! -d "$TARGET_HOME" ]]; then
 fi
 [[ -n "$TARGET_HOME" && -d "$TARGET_HOME" ]] || die "Could not resolve home directory for user '$TARGET_USER'."
 
+if [[ -z "$BT_NAME" ]]; then
+    BT_NAME="$(hostname -s 2>/dev/null || hostname)"
+fi
+
 WP_DIR="$TARGET_HOME/.config/wireplumber/bluetooth.lua.d"
 WP_FILE="$WP_DIR/51-bluez-config.lua"
 
@@ -224,8 +235,8 @@ run_reset() {
         note "$BT_DROPIN_FILE does not exist (already removed)."
     fi
 
-    # 2. Comment out active Class = ... under [General] in main.conf
-    info "Commenting out Class under [General] in $MAIN_CONF"
+    # 2. Comment out active Class = ... and Name = ... under [General] in main.conf
+    info "Commenting out Class and Name under [General] in $MAIN_CONF"
     TMP_CONF="$(mktemp)"
     python3 - "$MAIN_CONF" "$TMP_CONF" <<'PY'
 import re
@@ -236,7 +247,7 @@ src_path, dst_path = sys.argv[1:3]
 lines = Path(src_path).read_text(encoding="utf-8").splitlines(keepends=True)
 
 section_re = re.compile(r"^\s*\[([^\]]+)\]\s*$")
-active_class_re = re.compile(r"^(\s*)(Class\s*=.*)(\r?\n)?$", re.IGNORECASE)
+active_key_re = re.compile(r"^(\s*)((?:Class|Name)\s*=.*)(\r?\n)?$", re.IGNORECASE)
 
 in_general = False
 new_lines = []
@@ -247,10 +258,10 @@ for line in lines:
         new_lines.append(line)
         continue
     if in_general:
-        m_cls = active_class_re.match(line)
-        if m_cls:
-            nl = m_cls.group(3) or "\n"
-            new_lines.append(f"{m_cls.group(1)}#{m_cls.group(2)}{nl}")
+        m_key = active_key_re.match(line)
+        if m_key:
+            nl = m_key.group(3) or "\n"
+            new_lines.append(f"{m_key.group(1)}#{m_key.group(2)}{nl}")
             continue
     new_lines.append(line)
 
@@ -467,18 +478,19 @@ EOF
 fi
 
 # 2. Patch /etc/bluetooth/main.conf safely via temp file
-info "Updating $MAIN_CONF (Class = $EXPECTED_CLASS, FastConnectable = $FAST_CONNECTABLE)"
+info "Updating $MAIN_CONF (Name = $BT_NAME, Class = $EXPECTED_CLASS, FastConnectable = $FAST_CONNECTABLE)"
 TMP_CONF="$(mktemp)"
 
-python3 - "$MAIN_CONF" "$TMP_CONF" "$EXPECTED_CLASS" "$FAST_CONNECTABLE" <<'PY'
+python3 - "$MAIN_CONF" "$TMP_CONF" "$BT_NAME" "$EXPECTED_CLASS" "$FAST_CONNECTABLE" <<'PY'
 import re
 import sys
 from pathlib import Path
 
-src_path, dst_path, target_class, target_fast = sys.argv[1:5]
+src_path, dst_path, target_name, target_class, target_fast = sys.argv[1:6]
 lines = Path(src_path).read_text(encoding="utf-8").splitlines(keepends=True)
 
 updates = {
+    "Name": target_name,
     "Class": target_class,
     "FastConnectable": target_fast,
 }
@@ -501,6 +513,7 @@ for idx, line in enumerate(lines):
 if gen_start is None:
     new_lines = [
         "[General]\n",
+        f"Name = {target_name}\n",
         f"Class = {target_class}\n",
         f"FastConnectable = {target_fast}\n",
         "\n",

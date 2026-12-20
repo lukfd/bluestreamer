@@ -9,11 +9,13 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Sequence
 
 DEFAULT_CLASS = "0x240414"  # Audio/Video — Loudspeaker
+DEVICE_CLASS_MASK = 0x001FFF  # Major + Minor device class bits (ignores dynamic service bits)
 DEFAULT_MAIN_CONF = Path("/etc/bluetooth/main.conf")
 AUDIO_SINK_UUID = "0000110b"
 
@@ -122,21 +124,29 @@ def read_main_conf_class(path: Path) -> int | None:
     return None
 
 
+def device_class_matches(live_class: int | None, expected_class: int) -> bool:
+    """Compare Major/Minor Device Class bits (BlueZ/PipeWire ORs dynamic service bits into the upper byte)."""
+    if not isinstance(live_class, int):
+        return False
+    return (live_class & DEVICE_CLASS_MASK) == (expected_class & DEVICE_CLASS_MASK)
+
+
 def check_adapter_state(expected_class: int, main_conf: Path, *, strict: bool = False) -> bool:
     """Check live BlueZ adapter state and `/etc/bluetooth/main.conf`; return True if healthy."""
     info = parse_adapter_info(run_bluetoothctl("show", capture=True).stdout)
     ok = True
 
     live_class = info["class"]
-    if live_class != expected_class:
+    if not device_class_matches(live_class if isinstance(live_class, int) else None, expected_class):
         ok = False
         found = format_class(live_class) if isinstance(live_class, int) else "unknown"
         print(
-            f"Warning: adapter class is {found}, expected {format_class(expected_class)} (Loudspeaker).",
+            f"Warning: adapter class is {found}, expected device class bits "
+            f"0x{expected_class & DEVICE_CLASS_MASK:04x} (e.g. {format_class(expected_class)} Loudspeaker).",
             file=sys.stderr,
         )
         conf_class = read_main_conf_class(main_conf)
-        if conf_class != expected_class:
+        if not device_class_matches(conf_class, expected_class):
             print(
                 f"  Set the following under [General] in {main_conf}:\n"
                 f"    Class = {format_class(expected_class)}\n"
@@ -147,7 +157,7 @@ def check_adapter_state(expected_class: int, main_conf: Path, *, strict: bool = 
         else:
             print(
                 f"  {main_conf} already has Class = {format_class(expected_class)}; "
-                "try: sudo systemctl restart bluetooth",
+                "BlueZ's hostname plugin may be overriding it (try ./setup.sh).",
                 file=sys.stderr,
             )
 
@@ -224,17 +234,36 @@ def run_persistent_agent(backend: str, timeout: int | None) -> int:
                 text=True,
             )
         else:
-            print("Starting persistent pairing agent via interactive bluetoothctl (NoInputNoOutput)")
+            print("Starting persistent pairing agent via bluetoothctl --agent NoInputNoOutput")
             send_quit = True
             proc = subprocess.Popen(
-                ["bluetoothctl"],
+                ["bluetoothctl", "--agent", "NoInputNoOutput"],
                 stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
                 start_new_session=True,
                 text=True,
+                bufsize=1,
             )
-            assert proc.stdin is not None
-            proc.stdin.write("agent NoInputNoOutput\ndefault-agent\n")
-            proc.stdin.flush()
+            assert proc.stdin is not None and proc.stdout is not None
+
+            def forward_and_promote(p: subprocess.Popen[str]) -> None:
+                assert p.stdout is not None
+                promoted = False
+                for line in p.stdout:
+                    sys.stdout.write(line)
+                    sys.stdout.flush()
+                    if not promoted and "agent registered" in strip_ansi(line).lower():
+                        promoted = True
+                        if p.stdin and not p.stdin.closed:
+                            try:
+                                p.stdin.write("default-agent\n")
+                                p.stdin.flush()
+                            except OSError:
+                                pass
+
+            reader = threading.Thread(target=forward_and_promote, args=(proc,), daemon=True)
+            reader.start()
 
         print("Server is now discoverable. Put your record player into pairing mode now.")
         if timeout is not None:

@@ -129,11 +129,13 @@ if command -v bluetoothctl >/dev/null 2>&1; then
             fail "Could not read live adapter Class"
         else
             live_class="$(normalize_hex "$live_class_raw")"
-            if [[ "$live_class" == "$EXPECTED_CLASS" ]]; then
-                ok "Live Class: $live_class (Loudspeaker)"
+            live_dev_bits="$(python3 -c 'import sys; print(f"0x{int(sys.argv[1], 0) & 0x1fff:04x}")' "$live_class_raw" 2>/dev/null || echo "")"
+            expected_dev_bits="$(python3 -c 'import sys; print(f"0x{int(sys.argv[1], 0) & 0x1fff:04x}")' "$EXPECTED_CLASS" 2>/dev/null || echo "")"
+            if [[ "$live_dev_bits" == "$expected_dev_bits" ]]; then
+                ok "Live Class: $live_class (Loudspeaker bits $live_dev_bits)"
             else
-                fail "Live Class: $live_class (expected $EXPECTED_CLASS)"
-                hint "After updating $MAIN_CONF, run: sudo systemctl restart bluetooth"
+                fail "Live Class: $live_class (expected device class bits $expected_dev_bits, e.g. $EXPECTED_CLASS)"
+                hint "Run ./setup.sh (sets Class = $EXPECTED_CLASS and disables BlueZ's hostname plugin)"
             fi
         fi
 
