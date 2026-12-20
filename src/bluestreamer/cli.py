@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import argparse
 import http.server
+import importlib.resources
+import json
 import os
 import queue
 import re
@@ -441,6 +443,9 @@ class _AudioBroadcaster:
         self._lock = threading.Lock()
         self._clients: list[queue.Queue[bytes | None]] = []
         self._stopped = False
+        self._started_at = time.monotonic()
+        self._last_chunk_at: float | None = None
+        self._bytes_total = 0
 
     def subscribe(self) -> queue.Queue[bytes | None]:
         q: queue.Queue[bytes | None] = queue.Queue(maxsize=64)
@@ -457,7 +462,10 @@ class _AudioBroadcaster:
                 self._clients.remove(q)
 
     def broadcast(self, chunk: bytes) -> None:
+        now = time.monotonic()
         with self._lock:
+            self._last_chunk_at = now
+            self._bytes_total += len(chunk)
             dead: list[queue.Queue[bytes | None]] = []
             for q in self._clients:
                 try:
@@ -472,6 +480,21 @@ class _AudioBroadcaster:
             for q in dead:
                 self._clients.remove(q)
 
+    def snapshot(self) -> dict[str, object]:
+        now = time.monotonic()
+        with self._lock:
+            active = (
+                not self._stopped
+                and self._last_chunk_at is not None
+                and (now - self._last_chunk_at) < 4.0
+            )
+            return {
+                "active": active,
+                "listeners": len(self._clients),
+                "uptime": int(now - self._started_at),
+                "bytes": self._bytes_total,
+            }
+
     def close(self) -> None:
         with self._lock:
             self._stopped = True
@@ -483,30 +506,9 @@ class _AudioBroadcaster:
             self._clients.clear()
 
 
-def _player_html(source_node: str, bitrate: str) -> bytes:
-    return f"""<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>bluestreamer</title>
-  <style>
-    body {{ font-family: -apple-system, system-ui, sans-serif; margin: 2rem; background: #141414; color: #f2f2f2; }}
-    .card {{ max-width: 440px; padding: 1.5rem; border-radius: 12px; background: #1f1f1f; }}
-    h1 {{ margin: 0 0 0.25rem; font-size: 1.25rem; }}
-    p {{ margin: 0 0 1rem; color: #b5b5b5; font-size: 0.9rem; }}
-    audio {{ width: 100%; }}
-  </style>
-</head>
-<body>
-  <div class="card">
-    <h1>bluestreamer</h1>
-    <p>Source: <code>{source_node}</code> &middot; MP3 {bitrate}</p>
-    <audio controls autoplay src="/stream.mp3"></audio>
-  </div>
-</body>
-</html>
-""".encode("utf-8")
+def _player_html() -> bytes:
+    """Load the customizable player HTML from `src/bluestreamer/player.html`."""
+    return importlib.resources.files("bluestreamer").joinpath("player.html").read_bytes()
 
 
 def _detect_bluez_source() -> str:
@@ -528,18 +530,43 @@ def _detect_bluez_source() -> str:
     return nodes[0]
 
 
-def _make_stream_handler(broadcaster: _AudioBroadcaster, source_node: str, bitrate: str):
-    page = _player_html(source_node, bitrate)
-
+def _make_stream_handler(
+    broadcaster: _AudioBroadcaster,
+    source_node: str,
+    bitrate: str,
+    rate: int,
+):
     class StreamHandler(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             path = self.path.split("?", 1)[0]
             if path in ("/", "/index.html"):
+                # Read on each request so edits to player.html show up on refresh
+                page = _player_html()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
                 self.send_header("Content-Length", str(len(page)))
                 self.end_headers()
                 self.wfile.write(page)
+                return
+
+            if path == "/status":
+                payload = broadcaster.snapshot()
+                payload.update(
+                    {
+                        "source": source_node,
+                        "format": "MP3",
+                        "bitrate": bitrate,
+                        "rate": rate,
+                    }
+                )
+                body = json.dumps(payload).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
                 return
 
             if path != "/stream.mp3":
@@ -651,7 +678,7 @@ def cmd_stream(args: argparse.Namespace) -> int:
                 broadcaster.close()
                 stop_event.set()
 
-        handler = _make_stream_handler(broadcaster, source_node, args.bitrate)
+        handler = _make_stream_handler(broadcaster, source_node, args.bitrate, args.rate)
         server = http.server.ThreadingHTTPServer((args.host, args.port), handler)
         server.daemon_threads = True
 

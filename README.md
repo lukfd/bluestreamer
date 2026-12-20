@@ -36,7 +36,7 @@ Run [setup.sh](setup.sh) as your normal user (it invokes `sudo` only for system-
 ./setup.sh --restore ~/.local/state/bluestreamer/backups/<timestamp>
 ```
 
-If you added `luca` to the `audio` group, log out and back in (or reboot) for it to take effect. Then re-run `./check.sh` to confirm the required checks pass.
+If you added `luca` to the `audio` group, restart your user session (`sudo loginctl terminate-user luca`, which keeps Docker running) or reboot so PipeWire picks up the group and exposes `Built-in Audio Analog Stereo` instead of `Dummy Output`. Then re-run `./check.sh` to confirm the required checks pass.
 
 <details>
 <summary>Manual steps (what <code>setup.sh</code> does)</summary>
@@ -44,6 +44,7 @@ If you added `luca` to the `audio` group, log out and back in (or reboot) for it
 1. **Advertise as a Loudspeaker** — under `[General]` in `/etc/bluetooth/main.conf`, set:
 
    ```ini
+   Name = lucaone
    Class = 0x240414
    FastConnectable = true
    ```
@@ -102,26 +103,64 @@ Alternatively, skip global install and run directly from the repo with `uv run b
 
 ## 4. Usage
 
+### First-time pairing
+
 ```bash
-# Inspect adapter details and verify Class = 0x240414 + Audio Sink UUID
+# Inspect adapter details and verify Loudspeaker class bits (0x0414) + Audio Sink UUID
 bluestreamer show --check
 
 # Power on, enable pairable/discoverable, and keep a persistent NoInputNoOutput
-# pairing agent running (prefers bt-agent if installed, else interactive bluetoothctl)
+# pairing agent running (prefers bt-agent if installed, else bluetoothctl --agent NoInputNoOutput
+# with automatic "yes" replies to Authorize service / Confirm passkey / Accept pairing prompts)
 bluestreamer sink
 
 # Optional flags:
 bluestreamer sink --agent bluetoothctl --timeout 120
 bluestreamer sink --strict-class
 bluestreamer sink --no-agent
+```
 
-# List devices
+When `bluestreamer sink` is running, press and hold **Pair** on the turntable until the blue LED blinks; it will pair, auto-authorize, and turn solid blue. Then trust it once so future reconnects don't require the pairing agent, and press `Ctrl+C` to stop `bluestreamer sink`:
+
+```bash
+bluetoothctl trust 00:00:00:98:77:69
+```
+
+### Reconnecting later
+
+```bash
+# Auto-selects the only paired device (or ITTB401 if multiple devices are paired)
+bluestreamer connect
+
+# Or specify a MAC / name substring (and optionally --trust)
+bluestreamer connect 00:00:00:98:77:69 --trust
+bluestreamer connect --name ITTB401
+```
+
+### Streaming over LAN to your Mac (browser / HTTP MP3)
+
+Requires `ffmpeg` and `pw-record` on `lucaone`:
+
+```bash
+bluestreamer stream
+```
+
+Then open **`http://lucaone.local:8099/`** in Safari or Chrome (or use `/stream.mp3` directly in any audio player). Defaults to port **`8099`** to avoid `8080`, which is forwarded on the router.
+
+```bash
+# Optional flags:
+bluestreamer stream --source bluez_input.00_00_00_98_77_69.2 --port 8099 --bitrate 192k --rate 44100
+```
+
+*(To mute `lucaone`'s local 3.5 mm jack while listening over HTTP: `wpctl set-mute @DEFAULT_AUDIO_SINK@ 1`.)*
+
+### Listing devices
+
+```bash
 bluestreamer list
 bluestreamer list --paired
 bluestreamer list --connected
 ```
-
-When `bluestreamer sink` is running, put the turntable into pairing mode. Press `Ctrl+C` to stop the pairing agent cleanly.
 
 ## Local development
 
