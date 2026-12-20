@@ -9,6 +9,9 @@
 
 set -euo pipefail
 
+ORIG_ARGS=("$@")
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$PWD}")" && pwd)"
+LOG_FILE="${LOG_FILE:-$SCRIPT_DIR/setup.log}"
 MAIN_CONF="${MAIN_CONF:-/etc/bluetooth/main.conf}"
 EXPECTED_CLASS="0x240414"
 FAST_CONNECTABLE="true"
@@ -39,6 +42,7 @@ Options:
   --class HEX           Bluetooth device class (default: 0x240414, Loudspeaker).
   --user NAME           Target user (default: $SUDO_USER if set, else current user).
   --backup-dir PATH     Directory to store the backup (default: ~/.local/state/bluestreamer/backups/<UTC>).
+  --log-file PATH       Append run output to PATH (default: ./setup.log next to setup.sh).
   --restore PATH        Restore settings from a previous backup directory.
   -h, --help            Show this help message.
 EOF
@@ -73,6 +77,11 @@ while [[ $# -gt 0 ]]; do
             BACKUP_ROOT="$2"
             shift 2
             ;;
+        --log-file)
+            [[ $# -ge 2 ]] || die "--log-file requires a value"
+            LOG_FILE="$2"
+            shift 2
+            ;;
         --restore)
             [[ $# -ge 2 ]] || die "--restore requires a value"
             RESTORE_DIR="$2"
@@ -87,6 +96,22 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+# Start appending all stdout/stderr to the log file (after --help parsing)
+mkdir -p "$(dirname "$LOG_FILE")"
+exec > >(tee -a "$LOG_FILE") 2>&1
+
+TMP_CONF=""
+cleanup() {
+    local rc=$?
+    [[ -n "$TMP_CONF" ]] && rm -f "$TMP_CONF"
+    printf '===== %s | END (exit %d) =====\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rc"
+}
+trap cleanup EXIT
+
+printf '\n===== %s | START | user=%s | args=%s =====\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(id -un)" "${ORIG_ARGS[*]:-<none>}"
+note "Logging to $LOG_FILE"
 
 # Validate class hex format
 EXPECTED_CLASS="$(python3 -c '
@@ -286,7 +311,6 @@ fi
 # 2. Patch /etc/bluetooth/main.conf safely via temp file
 info "Updating $MAIN_CONF (Class = $EXPECTED_CLASS, FastConnectable = $FAST_CONNECTABLE)"
 TMP_CONF="$(mktemp)"
-trap 'rm -f "$TMP_CONF"' EXIT
 
 python3 - "$MAIN_CONF" "$TMP_CONF" "$EXPECTED_CLASS" "$FAST_CONNECTABLE" <<'PY'
 import re

@@ -16,6 +16,27 @@ ssh luca@lucaone.local 'bash -l -s' < check.sh
 
 ## 2. One-time setup on `lucaone` (Ubuntu 24.04)
 
+Run [setup.sh](setup.sh) as your normal user (it invokes `sudo` only for system-level changes). It backs up your original settings to `~/.local/state/bluestreamer/backups/<UTC-timestamp>/` first and appends output to `setup.log` (gitignored; override with `--log-file PATH`):
+
+```bash
+# Preview backups, diffs, and commands without modifying anything:
+./setup.sh --dry-run
+
+# Back up and apply all changes:
+./setup.sh
+
+# Skip adding luca to the 'audio' group (only needed for local 3.5 mm playback):
+./setup.sh --skip-audio-group
+
+# Revert using a previous backup:
+./setup.sh --restore ~/.local/state/bluestreamer/backups/<timestamp>
+```
+
+If you added `luca` to the `audio` group, log out and back in (or reboot) for it to take effect. Then re-run `./check.sh` to confirm the required checks pass.
+
+<details>
+<summary>Manual steps (what <code>setup.sh</code> does)</summary>
+
 1. **Advertise as a Loudspeaker** — under `[General]` in `/etc/bluetooth/main.conf`, set:
 
    ```ini
@@ -51,7 +72,7 @@ ssh luca@lucaone.local 'bash -l -s' < check.sh
    sudo usermod -aG audio luca
    ```
 
-5. Re-run `./check.sh` to confirm the required checks pass.
+</details>
 
 ## 3. Install on `lucaone` with `uv`
 
