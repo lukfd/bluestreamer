@@ -28,7 +28,11 @@ Run [setup.sh](setup.sh) as your normal user (it invokes `sudo` only for system-
 # Skip adding luca to the 'audio' group (only needed for local 3.5 mm playback):
 ./setup.sh --skip-audio-group
 
-# Revert using a previous backup:
+# Switch Bluetooth device class back to Desktop workstation (leaves Linger,
+# WirePlumber override, FastConnectable, and 'audio' group unchanged):
+./setup.sh --reset
+
+# Revert all settings using a previous backup:
 ./setup.sh --restore ~/.local/state/bluestreamer/backups/<timestamp>
 ```
 
@@ -44,11 +48,20 @@ If you added `luca` to the `audio` group, log out and back in (or reboot) for it
    FastConnectable = true
    ```
 
-   Then restart BlueZ:
+   Then disable BlueZ's `hostname` plugin so `systemd-hostnamed` (`Chassis: desktop`) does not override `Class` back to Desktop workstation (`0x0104`), reload systemd, and restart BlueZ:
 
    ```bash
+   sudo mkdir -p /etc/systemd/system/bluetooth.service.d
+   sudo tee /etc/systemd/system/bluetooth.service.d/no-hostname-plugin.conf <<'EOF'
+   [Service]
+   ExecStart=
+   ExecStart=/usr/libexec/bluetooth/bluetoothd --noplugin=hostname
+   EOF
+   sudo systemctl daemon-reload
    sudo systemctl restart bluetooth
    ```
+
+   *(PipeWire/WirePlumber dynamically OR in the upper service bits `0x6c0000`, so the live class will likely read `0x6c0414` — the `0414` Loudspeaker bits are what matter.)*
 
 2. **Keep PipeWire/WirePlumber running headlessly:**
 

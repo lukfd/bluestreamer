@@ -5,6 +5,7 @@
 # Run as your normal user (it invokes sudo only for system-level steps):
 #   ./setup.sh
 #   ./setup.sh --dry-run
+#   ./setup.sh --reset
 #   ./setup.sh --restore ~/.local/state/bluestreamer/backups/<timestamp>
 
 set -euo pipefail
@@ -13,9 +14,12 @@ ORIG_ARGS=("$@")
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$PWD}")" && pwd)"
 LOG_FILE="${LOG_FILE:-$SCRIPT_DIR/setup.log}"
 MAIN_CONF="${MAIN_CONF:-/etc/bluetooth/main.conf}"
+BT_DROPIN_DIR="${BT_DROPIN_DIR:-/etc/systemd/system/bluetooth.service.d}"
+BT_DROPIN_FILE="$BT_DROPIN_DIR/no-hostname-plugin.conf"
 EXPECTED_CLASS="0x240414"
 FAST_CONNECTABLE="true"
 DRY_RUN=0
+DO_RESET=0
 SKIP_AUDIO_GROUP=0
 RESTORE_DIR=""
 BACKUP_ROOT=""
@@ -28,12 +32,16 @@ Usage: setup.sh [OPTIONS]
 Back up original settings and configure lucaone (Ubuntu 24.04) for headless
 Bluetooth A2DP Audio Sink operation:
   1. Set Class = 0x240414 and FastConnectable = true under [General] in
-     /etc/bluetooth/main.conf, then restart bluetooth.service.
-  2. Enable systemd user lingering (loginctl enable-linger <user>).
-  3. Disable WirePlumber 0.4.x logind seat monitoring via
+     /etc/bluetooth/main.conf.
+  2. Disable BlueZ's hostname plugin via
+     /etc/systemd/system/bluetooth.service.d/no-hostname-plugin.conf so
+     systemd-hostnamed (Chassis: desktop) doesn't override Class back to
+     Desktop workstation (0x0104), then reload systemd and restart bluetooth.
+  3. Enable systemd user lingering (loginctl enable-linger <user>).
+  4. Disable WirePlumber 0.4.x logind seat monitoring via
      ~/.config/wireplumber/bluetooth.lua.d/51-bluez-config.lua, then restart
      wireplumber.
-  4. Add <user> to the 'audio' group for headless /dev/snd playback
+  5. Add <user> to the 'audio' group for headless /dev/snd playback
      (skip with --skip-audio-group).
 
 Options:
@@ -43,6 +51,9 @@ Options:
   --user NAME           Target user (default: $SUDO_USER if set, else current user).
   --backup-dir PATH     Directory to store the backup (default: ~/.local/state/bluestreamer/backups/<UTC>).
   --log-file PATH       Append run output to PATH (default: ./setup.log next to setup.sh).
+  --reset               Switch Bluetooth device class back to Desktop workstation
+                        (removes the no-hostname-plugin drop-in and comments out
+                        Class in main.conf, then restarts bluetooth).
   --restore PATH        Restore settings from a previous backup directory.
   -h, --help            Show this help message.
 EOF
@@ -87,6 +98,10 @@ while [[ $# -gt 0 ]]; do
             RESTORE_DIR="$2"
             shift 2
             ;;
+        --reset)
+            DO_RESET=1
+            shift
+            ;;
         -h|--help)
             usage
             exit 0
@@ -102,9 +117,11 @@ mkdir -p "$(dirname "$LOG_FILE")"
 exec > >(tee -a "$LOG_FILE") 2>&1
 
 TMP_CONF=""
+TMP_DROPIN=""
 cleanup() {
     local rc=$?
     [[ -n "$TMP_CONF" ]] && rm -f "$TMP_CONF"
+    [[ -n "$TMP_DROPIN" ]] && rm -f "$TMP_DROPIN"
     printf '===== %s | END (exit %d) =====\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rc"
 }
 trap cleanup EXIT
@@ -173,6 +190,101 @@ as_user_systemctl() {
     fi
 }
 
+print_live_class() {
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        return 0
+    fi
+    if command -v hciconfig >/dev/null 2>&1; then
+        hciconfig -a 2>/dev/null | grep -E 'Class:|Device Class:' | sed 's/^[[:space:]]*/    /' || true
+    elif command -v bluetoothctl >/dev/null 2>&1; then
+        bluetoothctl show 2>/dev/null | grep -E 'Class:' | sed 's/^[[:space:]]*/    /' || true
+    fi
+}
+
+run_reset() {
+    command -v python3 >/dev/null 2>&1 || die "python3 is required."
+    [[ -r "$MAIN_CONF" ]] || die "Cannot read $MAIN_CONF."
+
+    info "Resetting Bluetooth device class back to Desktop workstation"
+    local changed=0
+
+    # 1. Remove systemd drop-in disabling BlueZ's hostname plugin
+    if [[ -f "$BT_DROPIN_FILE" ]]; then
+        info "Removing $BT_DROPIN_FILE"
+        as_root rm -f "$BT_DROPIN_FILE"
+        if [[ -d "$BT_DROPIN_DIR" ]]; then
+            if [[ "$DRY_RUN" -eq 1 ]]; then
+                note "[dry-run] rmdir --ignore-fail-on-non-empty $BT_DROPIN_DIR"
+            else
+                as_root rmdir --ignore-fail-on-non-empty "$BT_DROPIN_DIR" 2>/dev/null || true
+            fi
+        fi
+        changed=1
+    else
+        note "$BT_DROPIN_FILE does not exist (already removed)."
+    fi
+
+    # 2. Comment out active Class = ... under [General] in main.conf
+    info "Commenting out Class under [General] in $MAIN_CONF"
+    TMP_CONF="$(mktemp)"
+    python3 - "$MAIN_CONF" "$TMP_CONF" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+src_path, dst_path = sys.argv[1:3]
+lines = Path(src_path).read_text(encoding="utf-8").splitlines(keepends=True)
+
+section_re = re.compile(r"^\s*\[([^\]]+)\]\s*$")
+active_class_re = re.compile(r"^(\s*)(Class\s*=.*)(\r?\n)?$", re.IGNORECASE)
+
+in_general = False
+new_lines = []
+for line in lines:
+    m_sec = section_re.match(line)
+    if m_sec:
+        in_general = m_sec.group(1).strip().lower() == "general"
+        new_lines.append(line)
+        continue
+    if in_general:
+        m_cls = active_class_re.match(line)
+        if m_cls:
+            nl = m_cls.group(3) or "\n"
+            new_lines.append(f"{m_cls.group(1)}#{m_cls.group(2)}{nl}")
+            continue
+    new_lines.append(line)
+
+Path(dst_path).write_text("".join(new_lines), encoding="utf-8")
+PY
+
+    if diff -u "$MAIN_CONF" "$TMP_CONF" > /dev/null 2>&1; then
+        note "No active Class setting under [General] in $MAIN_CONF."
+    else
+        diff -u "$MAIN_CONF" "$TMP_CONF" || true
+        if [[ "$DRY_RUN" -eq 1 ]]; then
+            note "[dry-run] install updated $MAIN_CONF"
+        else
+            as_root cp "$TMP_CONF" "$MAIN_CONF"
+        fi
+        changed=1
+    fi
+
+    # 3. Reload systemd and restart BlueZ so hostname plugin sets Desktop workstation
+    if [[ "$changed" -eq 1 ]]; then
+        info "Reloading systemd and restarting bluetooth.service"
+        as_root systemctl daemon-reload
+        as_root systemctl restart bluetooth
+    else
+        note "Nothing changed; bluetooth.service was not restarted."
+    fi
+
+    info "Current Bluetooth class:"
+    print_live_class
+    printf '\n'
+    note "Note: Linger, WirePlumber override, FastConnectable, and 'audio' group were left unchanged."
+    note "To revert everything, use: $0 --restore <backup-dir>"
+}
+
 run_restore() {
     local bdir="$1"
     local manifest="$bdir/state.env"
@@ -180,29 +292,51 @@ run_restore() {
     [[ -r "$manifest" ]] || die "Backup manifest not found: $manifest"
 
     local orig_user="" orig_main_conf="" orig_wp_file="" wp_existed="" linger_was="" audio_was=""
+    local orig_dropin_file="" dropin_existed=""
     while IFS='=' read -r key val; do
         case "$key" in
-            TARGET_USER)      orig_user="$val" ;;
-            MAIN_CONF)        orig_main_conf="$val" ;;
-            WP_FILE)          orig_wp_file="$val" ;;
-            WP_FILE_EXISTED)  wp_existed="$val" ;;
-            LINGER_WAS)       linger_was="$val" ;;
-            AUDIO_GROUP_WAS)  audio_was="$val" ;;
+            TARGET_USER)       orig_user="$val" ;;
+            MAIN_CONF)         orig_main_conf="$val" ;;
+            WP_FILE)           orig_wp_file="$val" ;;
+            WP_FILE_EXISTED)   wp_existed="$val" ;;
+            BT_DROPIN_FILE)    orig_dropin_file="$val" ;;
+            BT_DROPIN_EXISTED) dropin_existed="$val" ;;
+            LINGER_WAS)        linger_was="$val" ;;
+            AUDIO_GROUP_WAS)   audio_was="$val" ;;
         esac
     done < "$manifest"
 
     [[ -n "$orig_user" ]] || orig_user="$TARGET_USER"
     [[ -n "$orig_main_conf" ]] || orig_main_conf="$MAIN_CONF"
     [[ -n "$orig_wp_file" ]] || orig_wp_file="$WP_FILE"
+    [[ -n "$orig_dropin_file" ]] || orig_dropin_file="$BT_DROPIN_FILE"
 
     info "Restoring settings from $bdir (user: $orig_user)"
 
+    local bt_changed=0
     if [[ -f "$bdir/main.conf.bak" ]]; then
         info "Restoring $orig_main_conf"
         as_root cp "$bdir/main.conf.bak" "$orig_main_conf"
-        as_root systemctl restart bluetooth
+        bt_changed=1
     else
         note "No main.conf.bak found; skipping $orig_main_conf"
+    fi
+
+    if [[ "$dropin_existed" == "yes" && -f "$bdir/no-hostname-plugin.conf.bak" ]]; then
+        info "Restoring $orig_dropin_file"
+        as_root mkdir -p "$(dirname "$orig_dropin_file")"
+        as_root cp "$bdir/no-hostname-plugin.conf.bak" "$orig_dropin_file"
+        as_root systemctl daemon-reload
+        bt_changed=1
+    elif [[ "$dropin_existed" == "no" ]]; then
+        info "Removing $orig_dropin_file (did not exist before setup)"
+        as_root rm -f "$orig_dropin_file"
+        as_root systemctl daemon-reload
+        bt_changed=1
+    fi
+
+    if [[ "$bt_changed" -eq 1 ]]; then
+        as_root systemctl restart bluetooth
     fi
 
     if [[ "$wp_existed" == "yes" && -f "$bdir/51-bluez-config.lua.bak" ]]; then
@@ -241,6 +375,15 @@ run_restore() {
     info "Restore complete."
 }
 
+if [[ -n "$RESTORE_DIR" && "$DO_RESET" -eq 1 ]]; then
+    die "Cannot combine --reset and --restore."
+fi
+
+if [[ "$DO_RESET" -eq 1 ]]; then
+    run_reset
+    exit 0
+fi
+
 if [[ -n "$RESTORE_DIR" ]]; then
     run_restore "$RESTORE_DIR"
     exit 0
@@ -278,12 +421,22 @@ if [[ -f "$WP_FILE" ]]; then
 else
     WP_FILE_EXISTED="no"
 fi
+if [[ -f "$BT_DROPIN_FILE" ]]; then
+    BT_DROPIN_EXISTED="yes"
+else
+    BT_DROPIN_EXISTED="no"
+fi
 
 # 1. Backup original settings first
 info "Backing up original settings to $BACKUP_DIR"
 if [[ "$DRY_RUN" -eq 1 ]]; then
     note "[dry-run] mkdir -p $BACKUP_DIR"
     note "[dry-run] cp -p $MAIN_CONF $BACKUP_DIR/main.conf.bak"
+    if [[ "$BT_DROPIN_EXISTED" == "yes" ]]; then
+        note "[dry-run] cp -p $BT_DROPIN_FILE $BACKUP_DIR/no-hostname-plugin.conf.bak"
+    else
+        note "[dry-run] $BT_DROPIN_FILE does not exist (recorded in state.env)"
+    fi
     if [[ "$WP_FILE_EXISTED" == "yes" ]]; then
         note "[dry-run] cp -p $WP_FILE $BACKUP_DIR/51-bluez-config.lua.bak"
     else
@@ -293,12 +446,17 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
 else
     mkdir -p "$BACKUP_DIR"
     cp -p "$MAIN_CONF" "$BACKUP_DIR/main.conf.bak"
+    if [[ "$BT_DROPIN_EXISTED" == "yes" ]]; then
+        cp -p "$BT_DROPIN_FILE" "$BACKUP_DIR/no-hostname-plugin.conf.bak"
+    fi
     if [[ "$WP_FILE_EXISTED" == "yes" ]]; then
         cp -p "$WP_FILE" "$BACKUP_DIR/51-bluez-config.lua.bak"
     fi
     cat > "$BACKUP_DIR/state.env" <<EOF
 TARGET_USER=$TARGET_USER
 MAIN_CONF=$MAIN_CONF
+BT_DROPIN_FILE=$BT_DROPIN_FILE
+BT_DROPIN_EXISTED=$BT_DROPIN_EXISTED
 WP_FILE=$WP_FILE
 WP_FILE_EXISTED=$WP_FILE_EXISTED
 LINGER_WAS=$LINGER_WAS
@@ -380,17 +538,49 @@ else:
 Path(dst_path).write_text("".join(new_lines), encoding="utf-8")
 PY
 
+BT_RESTART_NEEDED=0
 if diff -u "$MAIN_CONF" "$TMP_CONF" > /dev/null 2>&1; then
     note "$MAIN_CONF already matches desired settings (no changes needed)."
 else
     diff -u "$MAIN_CONF" "$TMP_CONF" || true
     if [[ "$DRY_RUN" -eq 1 ]]; then
-        note "[dry-run] install updated $MAIN_CONF and restart bluetooth.service"
+        note "[dry-run] install updated $MAIN_CONF"
     else
         # Preserve existing file mode and ownership while replacing contents
         as_root cp "$TMP_CONF" "$MAIN_CONF"
-        as_root systemctl restart bluetooth
     fi
+    BT_RESTART_NEEDED=1
+fi
+
+# 2b. Disable BlueZ's hostname plugin so Chassis: desktop doesn't clobber Class
+info "Configuring BlueZ drop-in at $BT_DROPIN_FILE"
+DROPIN_CONTENT='[Service]
+ExecStart=
+ExecStart=/usr/libexec/bluetooth/bluetoothd --noplugin=hostname
+'
+TMP_DROPIN="$(mktemp)"
+printf '%s' "$DROPIN_CONTENT" > "$TMP_DROPIN"
+
+if [[ -f "$BT_DROPIN_FILE" ]] && diff -u "$BT_DROPIN_FILE" "$TMP_DROPIN" > /dev/null 2>&1; then
+    note "$BT_DROPIN_FILE already configured (no changes needed)."
+else
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        note "[dry-run] mkdir -p $BT_DROPIN_DIR"
+        note "[dry-run] write $BT_DROPIN_FILE:"
+        note "          [Service]"
+        note "          ExecStart="
+        note "          ExecStart=/usr/libexec/bluetooth/bluetoothd --noplugin=hostname"
+        note "[dry-run] systemctl daemon-reload"
+    else
+        as_root mkdir -p "$BT_DROPIN_DIR"
+        as_root install -m 0644 -o root -g root "$TMP_DROPIN" "$BT_DROPIN_FILE"
+        as_root systemctl daemon-reload
+    fi
+    BT_RESTART_NEEDED=1
+fi
+
+if [[ "$BT_RESTART_NEEDED" -eq 1 ]]; then
+    as_root systemctl restart bluetooth
 fi
 
 # 3. Enable user lingering
@@ -441,6 +631,9 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     info "Dry run complete. No files or settings were modified."
 else
     info "Setup complete. Backup saved to: $BACKUP_DIR"
+    note "Current Bluetooth class:"
+    print_live_class
+    note "Reset class: $0 --reset"
     note "To revert:   $0 --restore $BACKUP_DIR"
     note "To verify:   ./check.sh"
 fi
