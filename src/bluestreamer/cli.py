@@ -820,8 +820,11 @@ def cmd_stream(args: argparse.Namespace) -> int:
 
     broadcaster = _AudioBroadcaster()
     bt_stats = _BluetoothStatsCache(initial_source)
-    state: dict[str, Any] = {"source": initial_source, "capture_restarts": 0}
-    has_captured_once = False
+    state: dict[str, Any] = {
+        "source": initial_source,
+        "capture_restarts": 0,
+        "has_captured_once": False,
+    }
 
     stop_event = threading.Event()
     active_proc_lock = threading.Lock()
@@ -872,9 +875,9 @@ def cmd_stream(args: argparse.Namespace) -> int:
                     continue
 
             announced_wait = False
-            if has_captured_once:
+            if state["has_captured_once"]:
                 state["capture_restarts"] = int(state.get("capture_restarts") or 0) + 1
-            has_captured_once = True
+            state["has_captured_once"] = True
             state["source"] = src
             bt_stats.set_source(src)
             print(f"Capturing {src} via PyAV (MP3 {bitrate}, {rate} Hz)")
