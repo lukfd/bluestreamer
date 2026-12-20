@@ -18,6 +18,8 @@ bitrate = "192k"
 rate = 44100
 # Keep HTTP server running and auto-attach whenever a bluez_input.* node connects:
 wait = true
+# Pause capture/encoding after this many seconds with 0 listeners (0 disables):
+idle_sleep_seconds = 20
 # Optional explicit PipeWire node name (otherwise auto-detects bluez_input.*):
 # source = "bluez_input.AA_BB_CC_DD_EE_FF.2"
 

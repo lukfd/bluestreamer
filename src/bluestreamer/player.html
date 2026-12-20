@@ -168,6 +168,16 @@
       background: #e06c68;
     }
 
+    .status-pill.is-sleeping {
+      color: #d6dcfa;
+      background: rgba(124, 140, 214, 0.14);
+      border-color: rgba(124, 140, 214, 0.32);
+    }
+
+    .status-pill.is-sleeping .status-dot {
+      background: #8ea0f0;
+    }
+
     @keyframes pulse {
       0% { box-shadow: 0 0 0 0 rgba(111, 191, 115, 0.55); }
       70% { box-shadow: 0 0 0 7px rgba(111, 191, 115, 0); }
@@ -383,6 +393,55 @@
       align-items: center;
       gap: 14px;
       margin-bottom: 16px;
+    }
+
+    .sleep-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--muted);
+      font-family: var(--font-ui);
+      font-size: 0.72rem;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .sleep-btn:hover {
+      color: var(--text);
+      background: rgba(255, 255, 255, 0.08);
+    }
+
+    .sleep-btn.is-sleeping {
+      color: #d6dcfa;
+      background: rgba(124, 140, 214, 0.16);
+      border-color: rgba(124, 140, 214, 0.38);
+    }
+
+    .sleep-btn.is-sleeping:hover {
+      background: rgba(124, 140, 214, 0.24);
+    }
+
+    .sleep-btn:disabled {
+      opacity: 0.55;
+      cursor: wait;
+    }
+
+    .sleep-btn svg {
+      width: 13px;
+      height: 13px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
     }
 
     .play-btn {
@@ -991,6 +1050,13 @@
               >
               <span class="volume-pct" id="volumePct">90%</span>
             </div>
+
+            <button class="sleep-btn" id="sleepBtn" type="button" aria-pressed="false" title="Pause capture to save CPU">
+              <svg id="sleepIcon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+              </svg>
+              <span id="sleepBtnLabel">Sleep</span>
+            </button>
           </section>
 
           <div class="reconnect-bar" id="reconnectBar">
@@ -1125,6 +1191,7 @@
               <span class="nerd-k">Load (1/5/15m)</span><span class="nerd-v" id="sLoad">&mdash;</span>
               <span class="nerd-k">Sessions served</span><span class="nerd-v" id="sSessions">&mdash;</span>
               <span class="nerd-k">Capture restarts</span><span class="nerd-v" id="sRestarts">&mdash;</span>
+              <span class="nerd-k">Sleep mode</span><span class="nerd-v" id="sSleepMode">&mdash;</span>
             </div>
           </div>
         </div>
@@ -1158,6 +1225,9 @@
       const reconnectBar = document.getElementById("reconnectBar");
       const reconnectMsg = document.getElementById("reconnectMsg");
       const reconnectBtn = document.getElementById("reconnectBtn");
+      const sleepBtn = document.getElementById("sleepBtn");
+      const sleepBtnLabel = document.getElementById("sleepBtnLabel");
+      const sleepIcon = document.getElementById("sleepIcon");
       const meterReadout = document.getElementById("meterReadout");
       const meterL = document.getElementById("meterL");
       const meterR = document.getElementById("meterR");
@@ -1191,9 +1261,15 @@
       const sLoad = document.getElementById("sLoad");
       const sSessions = document.getElementById("sSessions");
       const sRestarts = document.getElementById("sRestarts");
+      const sSleepMode = document.getElementById("sSleepMode");
       const kbpsHistory = [];
       const MAX_POINTS = 30;
       const READY_STATES = ["HAVE_NOTHING", "HAVE_METADATA", "HAVE_CURRENT_DATA", "HAVE_FUTURE_DATA", "HAVE_ENOUGH_DATA"];
+
+      const MOON_PATH = '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
+      const SUN_PATH = '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>';
+      let isSleeping = false;
+      let sleepReason = null;
 
       const PLAY_PATH = '<path d="M8 5.5v13l10.5-6.5z"/>';
       const PAUSE_PATH = '<rect x="6.5" y="5" width="4" height="14" rx="1"/><rect x="13.5" y="5" width="4" height="14" rx="1"/>';
@@ -1265,13 +1341,54 @@
         }
       }
 
+      function updateSleepUI(sleeping, reason) {
+        isSleeping = Boolean(sleeping);
+        sleepReason = reason || null;
+        const manual = isSleeping && sleepReason === "manual";
+        sleepBtn.classList.toggle("is-sleeping", manual);
+        sleepBtn.setAttribute("aria-pressed", manual ? "true" : "false");
+        sleepBtnLabel.textContent = manual ? "Wake" : "Sleep";
+        sleepIcon.innerHTML = manual ? SUN_PATH : MOON_PATH;
+        sleepBtn.title = manual
+          ? "Resume Bluetooth capture and streaming"
+          : "Pause capture to save CPU";
+      }
+
+      async function setManualSleep(enable) {
+        sleepBtn.disabled = true;
+        try {
+          const res = await fetch(enable ? "/sleep" : "/wake", { method: "POST" });
+          const data = await res.json();
+          if (res.ok && data.ok) {
+            updateSleepUI(data.sleeping, data.sleep_reason);
+            if (enable && !audio.paused) {
+              stopLive();
+            }
+            if (enable) {
+              setStatus("sleeping", "Sleeping");
+            } else {
+              setStatus("", "Ready");
+            }
+            pollStatus();
+          }
+        } catch {
+          // ignore network errors; SSE will resync
+        } finally {
+          sleepBtn.disabled = false;
+        }
+      }
+
+      sleepBtn.addEventListener("click", () => {
+        setManualSleep(!(isSleeping && sleepReason === "manual"));
+      });
+
       function startLive() {
         // Cache-busting query ensures resuming always jumps to live audio
         audio.src = `/stream.mp3?t=${Date.now()}`;
         setStatus("buffering", "Connecting");
         audio.play().catch(() => {
           updatePlayUI(false);
-          setStatus("", "Ready");
+          setStatus(isSleeping ? "sleeping" : "", isSleeping ? (sleepReason === "manual" ? "Sleeping" : "Idle sleep") : "Ready");
         });
       }
 
@@ -1283,9 +1400,15 @@
         setStatus("", "Paused");
       }
 
-      function togglePlay() {
-        if (audio.paused) startLive();
-        else stopLive();
+      async function togglePlay() {
+        if (audio.paused) {
+          if (isSleeping && sleepReason === "manual") {
+            await setManualSleep(false);
+          }
+          startLive();
+        } else {
+          stopLive();
+        }
       }
 
       playBtn.addEventListener("click", togglePlay);
@@ -1435,10 +1558,17 @@
       let lastSparkAt = 0;
 
       function applyStatus(data, feedLabel, feedCls) {
+        updateSleepUI(data.sleeping, data.sleep_reason);
         statFormat.textContent = `${data.format} ${data.bitrate}`;
         statListeners.textContent = String(data.listeners);
         statUptime.textContent = formatUptime(data.uptime);
-        if (data.source) {
+        if (data.sleeping) {
+          const msg = data.sleep_reason === "manual"
+            ? "Sleeping (manual)"
+            : "Sleeping (idle — press Play to wake)";
+          sourceText.textContent = msg;
+          sourceText.title = msg;
+        } else if (data.source) {
           sourceText.textContent = data.source;
           sourceText.title = data.source;
         } else {
@@ -1457,8 +1587,8 @@
         }
         updateMediaSession(uiTitle.textContent, uiSubtitle.textContent);
 
-        // Reconnect bar visibility
-        const showReconnect = !data.active && !data.source;
+        // Reconnect bar visibility (hide while intentionally sleeping)
+        const showReconnect = !data.active && !data.source && !data.sleeping;
         reconnectBar.classList.toggle("is-visible", showReconnect);
         if (showReconnect && !reconnectBtn.disabled && reconnectMsg.textContent.startsWith("Connected")) {
           reconnectMsg.textContent = "Turntable disconnected";
@@ -1557,9 +1687,25 @@
           setBadge(sRestarts, String(restarts), restarts > 0 ? "warn" : "ok");
         }
 
-        if (!data.active && audio.paused) {
+        const idleSec = typeof data.idle_sleep_seconds === "number" ? data.idle_sleep_seconds : 0;
+        if (data.sleeping && data.sleep_reason === "manual") {
+          setBadge(sSleepMode, "Manual sleep", "");
+        } else if (data.sleeping && data.sleep_reason === "idle") {
+          setBadge(sSleepMode, `Idle sleep (${idleSec}s)`, "");
+        } else if (idleSec > 0) {
+          setBadge(sSleepMode, `Awake (idle ${idleSec}s)`, "ok");
+        } else {
+          setBadge(sSleepMode, "Always on", "ok");
+        }
+
+        if (data.sleeping && data.sleep_reason === "manual" && !audio.paused) {
+          stopLive();
+        }
+        if (data.sleeping && audio.paused) {
+          setStatus("sleeping", data.sleep_reason === "manual" ? "Sleeping" : "Idle sleep");
+        } else if (!data.active && audio.paused) {
           setStatus("offline", "No audio");
-        } else if (data.active && audio.paused && statusText.textContent === "No audio") {
+        } else if (data.active && audio.paused && (statusText.textContent === "No audio" || statusText.textContent === "Sleeping" || statusText.textContent === "Idle sleep")) {
           setStatus("", "Ready");
         }
       }
@@ -1601,8 +1747,17 @@
       updateBrowserStats();
       startStatusStream();
       setInterval(updateBrowserStats, 1000);
-      // Try gentle autoplay (browsers that block it simply stay in "Ready")
-      startLive();
+      // Check status once before gentle autoplay so manual sleep isn't interrupted
+      fetch("/status", { cache: "no-store" })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data) {
+            applyStatus(data, "SSE live (5 Hz)", "ok");
+            if (data.sleeping && data.sleep_reason === "manual") return;
+          }
+          startLive();
+        })
+        .catch(() => startLive());
     })();
   </script>
 </body>

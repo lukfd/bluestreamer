@@ -42,6 +42,8 @@ DEFAULT_SAMPLE_RATE = 44100
 DEFAULT_CHANNELS = 2
 WAIT_POLL_SECONDS = 2.0
 SSE_INTERVAL_SECONDS = 0.2  # 5 Hz live push for smooth level meter
+SSE_SLEEP_INTERVAL_SECONDS = 1.0  # Lower SSE cadence while asleep
+DEFAULT_IDLE_SLEEP_SECONDS = 20.0  # Auto-sleep after 20s with 0 listeners (0 disables)
 
 NODE_NAME_RE = re.compile(r'^\s*node\.name\s*=\s*"([^"]+)"', re.MULTILINE)
 SECTION_RE = re.compile(r"^\s*\[([^\]]+)\]\s*$")
@@ -101,6 +103,16 @@ def positive_int(value: str) -> int:
         raise argparse.ArgumentTypeError(f"Expected a positive integer, got {value!r}") from exc
     if parsed <= 0:
         raise argparse.ArgumentTypeError(f"Expected a positive integer, got {parsed}")
+    return parsed
+
+
+def non_negative_float(value: str) -> float:
+    try:
+        parsed = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"Expected a non-negative number, got {value!r}") from exc
+    if parsed < 0:
+        raise argparse.ArgumentTypeError(f"Expected a non-negative number, got {parsed}")
     return parsed
 
 
@@ -445,11 +457,58 @@ def compute_pcm_levels(pcm_bytes: bytes, channels: int = 2) -> dict[str, float |
     }
 
 
+class _SleepController:
+    """Tracks manual sleep and automatic zero-listener idle sleep."""
+
+    def __init__(self, idle_sleep_seconds: float = DEFAULT_IDLE_SLEEP_SECONDS) -> None:
+        self._lock = threading.Lock()
+        self._idle_timeout = max(0.0, float(idle_sleep_seconds))
+        self._manual_sleep = False
+        self._last_listener_at = time.monotonic()
+        self.wake_event = threading.Event()
+
+    def set_manual_sleep(self, enabled: bool) -> None:
+        with self._lock:
+            self._manual_sleep = enabled
+            if not enabled:
+                self._last_listener_at = time.monotonic()
+                self.wake_event.set()
+            else:
+                self.wake_event.clear()
+
+    def note_listener_join(self) -> None:
+        with self._lock:
+            self._last_listener_at = time.monotonic()
+            if not self._manual_sleep:
+                self.wake_event.set()
+
+    def note_listener_leave(self, remaining: int) -> None:
+        with self._lock:
+            if remaining == 0:
+                self._last_listener_at = time.monotonic()
+
+    def status(self, listeners: int) -> tuple[bool, str | None, float]:
+        with self._lock:
+            if self._manual_sleep:
+                return True, "manual", self._idle_timeout
+            if listeners > 0:
+                self._last_listener_at = time.monotonic()
+                return False, None, self._idle_timeout
+            if self._idle_timeout > 0 and (time.monotonic() - self._last_listener_at) >= self._idle_timeout:
+                return True, "idle", self._idle_timeout
+            return False, None, self._idle_timeout
+
+    def is_manual_sleep(self) -> bool:
+        with self._lock:
+            return self._manual_sleep
+
+
 class _AudioBroadcaster:
     """Fan out live encoded MP3 chunks from a single pipeline to any number of HTTP clients."""
 
-    def __init__(self) -> None:
+    def __init__(self, sleep_ctrl: _SleepController | None = None) -> None:
         self._lock = threading.Lock()
+        self._sleep_ctrl = sleep_ctrl
         self._clients: list[queue.Queue[bytes | None]] = []
         self._stopped = False
         self._started_at = time.monotonic()
@@ -482,8 +541,13 @@ class _AudioBroadcaster:
                 "clipping": False,
             }
 
+    def listener_count(self) -> int:
+        with self._lock:
+            return len(self._clients)
+
     def subscribe(self) -> queue.Queue[bytes | None]:
         q: queue.Queue[bytes | None] = queue.Queue(maxsize=64)
+        joined = False
         with self._lock:
             if self._stopped:
                 q.put_nowait(None)
@@ -492,12 +556,19 @@ class _AudioBroadcaster:
                 self._total_sessions += 1
                 if len(self._clients) > self._peak_listeners:
                     self._peak_listeners = len(self._clients)
+                joined = True
+        if joined and self._sleep_ctrl is not None:
+            self._sleep_ctrl.note_listener_join()
         return q
 
     def unsubscribe(self, q: queue.Queue[bytes | None]) -> None:
+        remaining: int | None = None
         with self._lock:
             if q in self._clients:
                 self._clients.remove(q)
+                remaining = len(self._clients)
+        if remaining is not None and self._sleep_ctrl is not None:
+            self._sleep_ctrl.note_listener_leave(remaining)
 
     def broadcast(self, chunk: bytes) -> None:
         now = time.monotonic()
@@ -681,7 +752,9 @@ def _reconnect_configured_device(cfg: dict[str, dict[str, Any]]) -> tuple[str, s
 
 def _make_stream_handler(
     broadcaster: _AudioBroadcaster,
-    state: dict[str, str | None],
+    sleep_ctrl: _SleepController,
+    on_sleep: Any,
+    state: dict[str, Any],
     bt_stats: _BluetoothStatsCache,
     bitrate: str,
     rate: int,
@@ -693,6 +766,8 @@ def _make_stream_handler(
 
     def build_status() -> dict[str, object]:
         payload = broadcaster.snapshot()
+        listeners = int(payload.get("listeners") or 0)
+        sleeping, sleep_reason, idle_timeout = sleep_ctrl.status(listeners)
         payload.update(
             {
                 "source": state.get("source"),
@@ -702,6 +777,9 @@ def _make_stream_handler(
                 "channels": DEFAULT_CHANNELS,
                 "host": display_host,
                 "ui": ui_cfg,
+                "sleeping": sleeping,
+                "sleep_reason": sleep_reason,
+                "idle_sleep_seconds": idle_timeout,
                 "server": get_server_stats(int(state.get("capture_restarts") or 0)),
             }
         )
@@ -720,6 +798,15 @@ def _make_stream_handler(
 
         def do_POST(self) -> None:
             path = self.path.split("?", 1)[0]
+            if path == "/sleep":
+                sleep_ctrl.set_manual_sleep(True)
+                on_sleep()
+                self._send_json(200, {"ok": True, "sleeping": True, "sleep_reason": "manual"})
+                return
+            if path == "/wake":
+                sleep_ctrl.set_manual_sleep(False)
+                self._send_json(200, {"ok": True, "sleeping": False, "sleep_reason": None})
+                return
             if path != "/reconnect":
                 self.send_error(404, "Not Found")
                 return
@@ -766,16 +853,32 @@ def _make_stream_handler(
                 self.end_headers()
                 try:
                     while not stop_event.is_set():
-                        frame = f"data: {json.dumps(build_status())}\n\n".encode("utf-8")
+                        status = build_status()
+                        frame = f"data: {json.dumps(status)}\n\n".encode("utf-8")
                         self.wfile.write(frame)
                         self.wfile.flush()
-                        stop_event.wait(SSE_INTERVAL_SECONDS)
+                        interval = (
+                            SSE_SLEEP_INTERVAL_SECONDS
+                            if status.get("sleeping")
+                            else SSE_INTERVAL_SECONDS
+                        )
+                        stop_event.wait(interval)
                 except (BrokenPipeError, ConnectionResetError, OSError):
                     pass
                 return
 
             if path != "/stream.mp3":
                 self.send_error(404, "Not Found")
+                return
+
+            if sleep_ctrl.is_manual_sleep():
+                self.send_response(503)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                body = b"bluestreamer is sleeping\n"
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
                 return
 
             self.send_response(200)
@@ -823,10 +926,17 @@ def cmd_stream(args: argparse.Namespace) -> int:
     bitrate = args.bitrate or str(_cfg_get(cfg, "stream", "bitrate", DEFAULT_STREAM_BITRATE))
     rate = args.rate or int(_cfg_get(cfg, "stream", "rate", DEFAULT_SAMPLE_RATE))
     wait_mode = args.wait if args.wait is not None else bool(_cfg_get(cfg, "stream", "wait", False))
+    idle_sleep_cfg = _cfg_get(cfg, "stream", "idle_sleep_seconds", DEFAULT_IDLE_SLEEP_SECONDS)
+    idle_sleep_seconds = (
+        args.idle_sleep
+        if args.idle_sleep is not None
+        else max(0.0, float(idle_sleep_cfg if idle_sleep_cfg is not None else DEFAULT_IDLE_SLEEP_SECONDS))
+    )
 
     initial_source = source_override or _detect_bluez_source(exit_on_error=not wait_mode)
 
-    broadcaster = _AudioBroadcaster()
+    sleep_ctrl = _SleepController(idle_sleep_seconds=idle_sleep_seconds)
+    broadcaster = _AudioBroadcaster(sleep_ctrl=sleep_ctrl)
     bt_stats = _BluetoothStatsCache(initial_source)
     state: dict[str, Any] = {
         "source": initial_source,
@@ -838,8 +948,13 @@ def cmd_stream(args: argparse.Namespace) -> int:
     active_proc_lock = threading.Lock()
     active_proc: list[subprocess.Popen[bytes] | None] = [None]
 
+    def terminate_active_proc() -> None:
+        with active_proc_lock:
+            _terminate_proc(active_proc[0])
+
     def handle_signal(_signum: int, _frame: object) -> None:
         stop_event.set()
+        sleep_ctrl.wake_event.set()
 
     prev_sigint = signal.signal(signal.SIGINT, handle_signal)
     prev_sigterm = signal.signal(signal.SIGTERM, handle_signal)
@@ -848,7 +963,32 @@ def cmd_stream(args: argparse.Namespace) -> int:
 
     def run_capture_loop() -> None:
         announced_wait = False
+        announced_sleep: str | None = None
         while not stop_event.is_set():
+            sleeping, sleep_reason, _ = sleep_ctrl.status(broadcaster.listener_count())
+            if sleeping:
+                if announced_sleep != sleep_reason:
+                    label = "manual sleep" if sleep_reason == "manual" else f"idle sleep ({idle_sleep_seconds:g}s without listeners)"
+                    print(f"Entering {label}; capture paused.")
+                    announced_sleep = sleep_reason
+                announced_wait = False
+                state["source"] = None
+                bt_stats.set_source(None)
+                broadcaster.reset_levels()
+                sleep_ctrl.wake_event.clear()
+                # Re-check periodically in case a listener joined right before clear()
+                while not stop_event.is_set():
+                    still_sleeping, _, _ = sleep_ctrl.status(broadcaster.listener_count())
+                    if not still_sleeping:
+                        break
+                    sleep_ctrl.wake_event.wait(0.5)
+                    sleep_ctrl.wake_event.clear()
+                continue
+
+            if announced_sleep is not None:
+                print("Waking up; resuming capture loop.")
+                announced_sleep = None
+
             src = source_override or _detect_bluez_source(exit_on_error=False)
             if not src:
                 state["source"] = None
@@ -914,11 +1054,20 @@ def cmd_stream(args: argparse.Namespace) -> int:
                 active_proc[0] = pw_proc
 
             fd = pw_proc.stdout.fileno()
+            last_sleep_check = time.monotonic()
+            slept_during_capture = False
             try:
                 while not stop_event.is_set():
                     chunk = os.read(fd, 4096)
                     if not chunk:
                         break
+                    now = time.monotonic()
+                    if (now - last_sleep_check) >= 0.25:
+                        last_sleep_check = now
+                        is_sleeping, _, _ = sleep_ctrl.status(broadcaster.listener_count())
+                        if is_sleeping:
+                            slept_during_capture = True
+                            break
                     broadcaster.update_levels(compute_pcm_levels(chunk, DEFAULT_CHANNELS))
                     encoder.feed(chunk)
             except OSError:
@@ -937,6 +1086,11 @@ def cmd_stream(args: argparse.Namespace) -> int:
                 stop_event.set()
                 break
 
+            if slept_during_capture or sleep_ctrl.status(broadcaster.listener_count())[0]:
+                state["source"] = None
+                bt_stats.set_source(None)
+                continue
+
             if not stop_event.is_set():
                 print(f"Capture ended for {src}; waiting to re-attach...")
                 state["source"] = None
@@ -952,7 +1106,16 @@ def cmd_stream(args: argparse.Namespace) -> int:
         if host in ("0.0.0.0", "::") and not display_host.endswith(".local"):
             display_host = f"{display_host}.local"
         handler = _make_stream_handler(
-            broadcaster, state, bt_stats, bitrate, rate, display_host, cfg, stop_event
+            broadcaster,
+            sleep_ctrl,
+            terminate_active_proc,
+            state,
+            bt_stats,
+            bitrate,
+            rate,
+            display_host,
+            cfg,
+            stop_event,
         )
         server = http.server.ThreadingHTTPServer((host, port), handler)
         server.daemon_threads = True
@@ -1135,6 +1298,16 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_false",
         default=None,
         help="Exit immediately if no bluez_input.* node is active (overrides config.toml).",
+    )
+    stream_parser.add_argument(
+        "--idle-sleep",
+        type=non_negative_float,
+        default=None,
+        metavar="SECONDS",
+        help=(
+            f"Pause capture/encoding after SECONDS with 0 listeners "
+            f"(0 disables; default: config.toml or {DEFAULT_IDLE_SLEEP_SECONDS:g})."
+        ),
     )
     stream_parser.set_defaults(func=cmd_stream)
 
