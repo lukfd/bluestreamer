@@ -22,7 +22,21 @@
         </div>
       </header>
 
-      <section class="stage" aria-label="Vinyl turntable">
+      <section class="stage" id="stage" aria-label="Vinyl turntable">
+        <button
+          class="scene-toggle"
+          id="sceneToggle"
+          type="button"
+          aria-pressed="false"
+          aria-label="Switch to fireplace view"
+          title="Switch to fireplace view"
+        >
+          <svg id="sceneIcon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 2c.7 3.2 3.2 4.6 4.7 7.1A6.5 6.5 0 0 1 12 20a6.5 6.5 0 0 1-4.8-10.9c.7-.8 1.5-1.4 1.9-2.5.3.9.9 1.6 1.6 2C11.4 6.5 11.7 4.2 12 2z"/>
+          </svg>
+          <span class="scene-label" id="sceneLabel">Fireplace</span>
+        </button>
+
         <div class="platter">
           <div class="vinyl">
             <div class="label">
@@ -40,6 +54,33 @@
             <div class="arm-rod"></div>
             <div class="headshell"></div>
           </div>
+        </div>
+
+        <div class="fireplace" id="fireplace" aria-hidden="true">
+          <div class="fp-wall"></div>
+          <div class="fp-glow"></div>
+          <div class="fp-sparks">
+            <span class="fp-spark fp-spark-1"></span>
+            <span class="fp-spark fp-spark-2"></span>
+            <span class="fp-spark fp-spark-3"></span>
+            <span class="fp-spark fp-spark-4"></span>
+            <span class="fp-spark fp-spark-5"></span>
+          </div>
+          <div class="fp-fire">
+            <span class="fp-flame fp-flame-back-l"></span>
+            <span class="fp-flame fp-flame-back-r"></span>
+            <span class="fp-flame fp-flame-outer"></span>
+            <span class="fp-flame fp-flame-mid-l"></span>
+            <span class="fp-flame fp-flame-mid-r"></span>
+            <span class="fp-flame fp-flame-mid"></span>
+            <span class="fp-flame fp-flame-core"></span>
+          </div>
+          <div class="fp-embers"></div>
+          <div class="fp-logs">
+            <div class="fp-log fp-log-left"></div>
+            <div class="fp-log fp-log-right"></div>
+          </div>
+          <div class="fp-hearth"></div>
         </div>
       </section>
 
@@ -250,6 +291,10 @@
       const sleepBtn = document.getElementById("sleepBtn");
       const sleepBtnLabel = document.getElementById("sleepBtnLabel");
       const sleepIcon = document.getElementById("sleepIcon");
+      const stage = document.getElementById("stage");
+      const sceneToggle = document.getElementById("sceneToggle");
+      const sceneIcon = document.getElementById("sceneIcon");
+      const sceneLabel = document.getElementById("sceneLabel");
       const meterReadout = document.getElementById("meterReadout");
       const meterL = document.getElementById("meterL");
       const meterR = document.getElementById("meterR");
@@ -290,8 +335,11 @@
 
       const MOON_PATH = '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
       const SUN_PATH = '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>';
+      const FLAME_PATH = '<path d="M12 2c.7 3.2 3.2 4.6 4.7 7.1A6.5 6.5 0 0 1 12 20a6.5 6.5 0 0 1-4.8-10.9c.7-.8 1.5-1.4 1.9-2.5.3.9.9 1.6 1.6 2C11.4 6.5 11.7 4.2 12 2z"/>';
+      const DISC_PATH = '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/>';
       let isSleeping = false;
       let sleepReason = null;
+      let currentScene = localStorage.getItem("bluestreamer.scene") === "fireplace" ? "fireplace" : "record";
 
       const PLAY_PATH = '<path d="M8 5.5v13l10.5-6.5z"/>';
       const PAUSE_PATH = '<rect x="6.5" y="5" width="4" height="14" rx="1"/><rect x="13.5" y="5" width="4" height="14" rx="1"/>';
@@ -765,6 +813,27 @@
         };
       }
 
+      function updateSceneUI(scene) {
+        currentScene = scene === "fireplace" ? "fireplace" : "record";
+        const isFire = currentScene === "fireplace";
+        stage.classList.toggle("is-fireplace", isFire);
+        stage.setAttribute("aria-label", isFire ? "Cozy fireplace" : "Vinyl turntable");
+        sceneToggle.setAttribute("aria-pressed", isFire ? "true" : "false");
+        sceneToggle.setAttribute("aria-label", isFire ? "Switch to record view" : "Switch to fireplace view");
+        sceneToggle.title = isFire ? "Switch to record view" : "Switch to fireplace view";
+        sceneIcon.innerHTML = isFire ? DISC_PATH : FLAME_PATH;
+        sceneLabel.textContent = isFire ? "Record" : "Fireplace";
+      }
+
+      sceneToggle.addEventListener("click", () => {
+        const next = currentScene === "fireplace" ? "record" : "fireplace";
+        updateSceneUI(next);
+        try {
+          localStorage.setItem("bluestreamer.scene", next);
+        } catch (err) { /* ignore storage errors */ }
+      });
+
+      updateSceneUI(currentScene);
       updateVolumeUI();
       updateMediaSession(uiTitle.textContent, uiSubtitle.textContent);
       updateBrowserStats();
