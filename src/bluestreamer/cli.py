@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shutil
 import signal
@@ -249,11 +250,25 @@ def run_persistent_agent(backend: str, timeout: int | None) -> int:
 
             def forward_and_promote(p: subprocess.Popen[str]) -> None:
                 assert p.stdout is not None
+                fd = p.stdout.fileno()
                 promoted = False
-                for line in p.stdout:
-                    sys.stdout.write(line)
+                tail = ""
+                last_auto_reply_len = -1
+                while True:
+                    try:
+                        chunk = os.read(fd, 4096)
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    text = chunk.decode("utf-8", errors="replace")
+                    sys.stdout.write(text)
                     sys.stdout.flush()
-                    if not promoted and "agent registered" in strip_ansi(line).lower():
+
+                    tail = (tail + strip_ansi(text))[-512:]
+                    lower = tail.lower()
+
+                    if not promoted and "agent registered" in lower:
                         promoted = True
                         if p.stdin and not p.stdin.closed:
                             try:
@@ -261,6 +276,23 @@ def run_persistent_agent(backend: str, timeout: int | None) -> int:
                                 p.stdin.flush()
                             except OSError:
                                 pass
+
+                    # bluetoothctl prints "(yes/no): " with no trailing newline; reply automatically
+                    if "(yes/no):" in lower and len(tail) != last_auto_reply_len:
+                        if any(
+                            prompt in lower
+                            for prompt in ("authorize service", "confirm passkey", "accept pairing")
+                        ):
+                            last_auto_reply_len = len(tail)
+                            if p.stdin and not p.stdin.closed:
+                                try:
+                                    p.stdin.write("yes\n")
+                                    p.stdin.flush()
+                                except OSError:
+                                    pass
+                                # Clear matched prompt so subsequent prompts trigger again
+                                tail = ""
+                                last_auto_reply_len = -1
 
             reader = threading.Thread(target=forward_and_promote, args=(proc,), daemon=True)
             reader.start()
