@@ -132,7 +132,7 @@ Alternatively, skip global install and run directly from the repo with `uv run b
 `./setup.sh` copies the generic [config.example.toml](config.example.toml) to `config.toml` in the repo root (gitignored) if it doesn't exist — or copy it manually with `cp config.example.toml config.toml`. All values are optional, and CLI flags always override the file (pass `--config PATH` or set `BLUESTREAMER_CONFIG` to use a different path):
 
 - **`[device]`**: preferred paired device `name`, optional `mac`, and expected Bluetooth `class`.
-- **`[stream]`**: `host`, `port` (default `8099`), `bitrate`, `rate`, `wait` (keep server up & auto-attach), and optional `source`.
+- **`[stream]`**: `host`, `port` (default `8099`), `bitrate`, `rate`, `wait` (keep server up & auto-attach), `idle_sleep_seconds` (default `20`, `0` disables auto-sleep), and optional `source`.
 - **`[ui]`**: player page `title`, `subtitle`, `label_top`, and `label_bottom` (reflected live via `/status` and macOS `MediaSession`).
 
 Example config:
@@ -149,6 +149,7 @@ port = 8099
 bitrate = "192k"
 rate = 44100
 wait = true
+idle_sleep_seconds = 20
 
 [ui]
 title = "My Turntable"
@@ -215,11 +216,11 @@ bluestreamer stream --wait   # stay running when turntable disconnects
 bluestreamer stream --no-wait
 ```
 
-Then open **`http://<host>.local:8099/`** in Safari or Chrome — includes a live **5 Hz SSE-pushed** stereo L/R **dBFS level meter** (`GET /events`, with `GET /status` also available for scripts), macOS `MediaSession` controls (Control Center / keyboard media keys), a **Reconnect** button (`POST /reconnect`) when disconnected, and a collapsible **Stats & details** drawer (bitrate sparkline, stream counters, Bluetooth link/codec/RSSI, and browser buffer stats) — or open `/stream.mp3` directly in any audio player. Defaults to port **`8099`**.
+Then open **`http://<host>.local:8099/`** in Safari or Chrome — includes a live **5 Hz SSE-pushed** stereo L/R **dBFS level meter** (`GET /events`, dropping to 1 Hz while asleep; `GET /status` also available for scripts), macOS `MediaSession` controls (Control Center / keyboard media keys), a **Sleep / Wake** button (`POST /sleep`, `POST /wake`) to pause `pw-record` and MP3 encoding manually (plus automatic idle sleep after `20s` with no listeners), a **Reconnect** button (`POST /reconnect`) when disconnected, and a collapsible **Stats & details** drawer (bitrate sparkline, stream counters, Bluetooth link/codec/RSSI, and browser buffer stats) — or open `/stream.mp3` directly in any audio player. Defaults to port **`8099`**.
 
 ```bash
 # Optional flags:
-bluestreamer stream --source bluez_input.AA_BB_CC_DD_EE_FF.2 --port 8099 --bitrate 192k --rate 44100
+bluestreamer stream --source bluez_input.AA_BB_CC_DD_EE_FF.2 --port 8099 --bitrate 192k --rate 44100 --idle-sleep 20
 ```
 
 *(To mute the server's local 3.5 mm jack while listening over HTTP: `wpctl set-mute @DEFAULT_AUDIO_SINK@ 1`.)*

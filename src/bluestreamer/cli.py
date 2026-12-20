@@ -684,6 +684,11 @@ def _player_html() -> bytes:
     return importlib.resources.files("bluestreamer").joinpath("player.html").read_bytes()
 
 
+def _player_css() -> bytes:
+    """Load the customizable player stylesheet from `src/bluestreamer/player.css`."""
+    return importlib.resources.files("bluestreamer").joinpath("player.css").read_bytes()
+
+
 def _favicon_svg() -> bytes:
     """Load the vinyl SVG favicon from `src/bluestreamer/favicon.svg`."""
     return importlib.resources.files("bluestreamer").joinpath("favicon.svg").read_bytes()
@@ -828,6 +833,16 @@ def _make_stream_handler(
                 self.send_header("Content-Length", str(len(page)))
                 self.end_headers()
                 self.wfile.write(page)
+                return
+
+            if path == "/player.css":
+                css = _player_css()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/css; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(css)))
+                self.end_headers()
+                self.wfile.write(css)
                 return
 
             if path in ("/favicon.svg", "/favicon.ico"):
