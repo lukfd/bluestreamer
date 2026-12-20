@@ -4,7 +4,7 @@ Research notes on receiving Bluetooth audio from the **iLive ITTB401DW** turntab
 
 ## TL;DR
 
-- **`lucaone` (Lenovo, Ubuntu 24.04.4 LTS) is ready for this natively.** Its Bluetooth 4.0 adapter and BlueZ stack already advertise `Audio Sink (0000110b)` and support A2DP Sink without OS hacks.
+- **`lucaone` (Lenovo, Ubuntu 24.04.5 LTS) is ready for this natively.** Its Bluetooth 4.0 adapter and BlueZ stack already advertise `Audio Sink (0000110b)` and support A2DP Sink without OS hacks.
 - **MacBook Air M5 cannot receive Bluetooth audio natively.** macOS only acts as an A2DP Source (sending audio out). There is one notable open-source user-space workaround (`mini-speakers`), though it depends on private Apple APIs and can break on macOS updates.
 - **Best overall architecture:** Pair the turntable to **`lucaone`** as a Bluetooth A2DP Sink, then either play locally out of `lucaone` or re-stream the audio over the LAN (HTTP/Icecast, Snapcast, or AirPlay/RAOP) to the MacBook Air M5.
 
@@ -100,14 +100,58 @@ If SBC compression or Bluetooth pairing quirks become frustrating, the turntable
 
 ---
 
-## Notes for the Current `bluestreamer` Repo
+## Live Deployment on `lucaone`
 
-Reviewed `bluestreamer.sh`, `Cargo.toml`, `src/main.rs`, and `src/bluetooth.rs`:
+- **Host:** Lenovo ThinkCentre M93p (`10AA0022US`), Intel Core i5-4570T, 8 GB DDR3, **Ubuntu 24.04.5 LTS**.
+- **Bluetooth:** Intel Centrino Wireless-N 2230 (**BT 4.0**, `Version: 0x06`, BlueZ `5.72`), `Name = lucaone`, live `Class: 0x006c0414` (`Audio/Video, Loudspeaker` bits `0x0414` with dynamic upper service bits), `Audio Sink (0000110b)` advertised.
+- **Audio:** PipeWire `1.0.5` + WirePlumber `0.4.17` + `libspa-0.2-bluetooth`; `card0` Intel PCH HDA (`ALC3239 Analog`, Front Headphone 3.5 mm), `card1` HDMI/DP.
+- **Turntable:** advertises as **`ITTB401`**, MAC **`00:00:00:98:77:69`**, `Modalias: bluetooth:v05D6p000Ad0240`, PipeWire node **`bluez_input.00_00_00_98_77_69.2`**.
+- **Working pipeline (live-verified):** `ITTB401` (`00:00:00:98:77:69`, SBC) → BlueZ A2DP Sink → PipeWire (`bluez_input.00_00_00_98_77_69.2`) → both `ALC3239 Analog` (3.5 mm jack) and `pw-record` (raw `s16le`) → PyAV (`av` `libmp3lame`, in-process MP3) → `ThreadingHTTPServer` on **`http://lucaone.local:8099/`** (`/stream.mp3`). Avoid port `8080` (forwarded on router).
+- **Install path:** cloned at `~/git/bluestreamer`, installed editable via `uv tool install --editable .`, managed by `~/.config/systemd/user/bluestreamer.service` running `bluestreamer stream --wait`.
 
-- **`bluestreamer.sh` (`sink` subcommand):**
-  - Runs `bluetoothctl power on`, `pairable on`, and `discoverable on` as separate one-shot commands.
-  - Missing a **persistent `NoInputNoOutput` pairing agent** (remember, a one-shot `bluetoothctl agent ...` exits and unregisters immediately) and does not configure or verify BlueZ `Class = 0x240414`.
-- **`src/bluetooth.rs` (`cpal = "0.18.1"`):**
-  - Currently calls `cpal::default_host().default_input_device()`, which on Linux typically resolves to an ALSA default hardware device (such as `HDA Intel PCH Front Mic` / `Rear Mic`) rather than the Bluetooth turntable's `bluez_input.<MAC>` stream.
-  - To reliably capture the turntable audio, enumerate available input devices (or integrate directly with PipeWire / `bluealsa` PCM) and filter for the Bluetooth source rather than relying on `default_input_device()`.
-  - Worth confirming whether `lucaone` runs `bluez-alsa` or PipeWire (with `pipewire-alsa` / headless WirePlumber configured) before building the capture and streaming pipeline.
+### Gotchas applied by `setup.sh`
+1. **Disable BlueZ `hostname` plugin:** set `Name = lucaone`, `Class = 0x240414`, and `FastConnectable = true` under `[General]` in `/etc/bluetooth/main.conf` **and** add `/etc/systemd/system/bluetooth.service.d/no-hostname-plugin.conf` (`bluetoothd --noplugin=hostname`). Otherwise `systemd-hostnamed` (`Chassis: desktop`) overrides `Class` back to `0x0104` (Desktop workstation), and `ITTB401` ignores `lucaone`.
+2. **Headless WirePlumber `0.4.17` & `audio` group:** set `bluez_monitor.properties["with-logind"] = false` in `~/.config/wireplumber/bluetooth.lua.d/51-bluez-config.lua`, run `sudo loginctl enable-linger luca`, add `luca` to `audio`, and restart the user session with `sudo loginctl terminate-user luca` (keeps Docker running) or reboot so PipeWire sees `ALC3239 Analog` instead of `Dummy Output`.
+3. **Trust once paired:** trust `00:00:00:98:77:69` so reconnects need no pairing agent.
+
+### Personal `config.toml` (`~/git/bluestreamer/config.toml`)
+
+```toml
+[device]
+name = "ITTB401"
+mac = "00:00:00:98:77:69"
+class = "0x240414"
+
+[stream]
+host = "0.0.0.0"
+port = 8099
+bitrate = "192k"
+rate = 44100
+wait = true
+
+[ui]
+title = "Luca's Turntable"
+subtitle = "bluestreamer · lucaone"
+label_top = "Side A"
+label_bottom = "ITTB401"
+```
+
+### Quick Commands
+
+```bash
+# Preflight check from Mac over SSH
+ssh luca@lucaone.local 'bash -l -s' < check.sh
+
+# Trust after first-time pairing
+bluetoothctl trust 00:00:00:98:77:69
+
+# Reconnect
+bluestreamer connect 00:00:00:98:77:69 --trust
+bluestreamer connect --name ITTB401
+
+# Manual stream override
+bluestreamer stream --source bluez_input.00_00_00_98_77_69.2 --port 8099 --bitrate 192k --rate 44100
+
+# Mute local 3.5 mm jack while listening over HTTP
+wpctl set-mute @DEFAULT_AUDIO_SINK@ 1
+```
