@@ -193,6 +193,11 @@ bluestreamer connect
 # Or specify a MAC / name substring (and optionally --trust)
 bluestreamer connect AA:BB:CC:DD:EE:FF --trust
 bluestreamer connect --name "My Turntable"
+
+# If reconnect fails with br-connection-page-timeout (e.g. after a reboot),
+# power-cycle the Bluetooth adapter first:
+bluetoothctl power off && sleep 1 && bluetoothctl power on
+bluestreamer connect
 ```
 
 ### Streaming over LAN to your Mac (browser / HTTP MP3)

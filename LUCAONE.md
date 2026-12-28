@@ -150,6 +150,9 @@ bluetoothctl trust 00:00:00:98:77:69
 bluestreamer connect 00:00:00:98:77:69 --trust
 bluestreamer connect --name ITTB401
 
+# Reset BT adapter if reconnect fails with br-connection-page-timeout after a reboot
+bluetoothctl power off && sleep 1 && bluetoothctl power on && bluestreamer connect 00:00:00:98:77:69
+
 # Manual stream override
 bluestreamer stream --source bluez_input.00_00_00_98_77_69.2 --port 8099 --bitrate 192k --rate 44100
 
